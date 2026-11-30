@@ -145,7 +145,8 @@ function invoicesFrom(obra = {}) {
 async function syncBilling({db, sheets, requestedOt, obraId, email}) {
   const obra = await findObra(db, requestedOt, obraId);
   if (!obra) throw Object.assign(new Error(`No se encontró la obra ${requestedOt}`), {status:404});
-  const layout = await layoutCore.read(sheets, SPREADSHEET_ID, SHEET);
+  const layout = await layoutCore.read(sheets, SPREADSHEET_ID, SHEET,layoutCore.workNames);
+  const statusColumn=layoutCore.column(layout.status),lastColumn=layoutCore.column(Math.max(layout.status,24));
   const otColumn = layoutCore.column(layout.ot);
   const lookup = await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID, range:`'${SHEET}'!${otColumn}3:${otColumn}`});
   const matchingRows = (lookup.data.values || []).map((row,index) => otBase(row?.[0]) === requestedOt ? index + 3 : 0).filter(Boolean);
@@ -153,7 +154,7 @@ async function syncBilling({db, sheets, requestedOt, obraId, email}) {
   const found = matchingRows.length ? matchingRows[0] - 3 : -1;
   if (found < 0) throw Object.assign(new Error(`La OT ${requestedOt} todavía no existe en Base de datos`), {status:409});
   const rowNumber = found + 3;
-  const current = await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID, range:`'${SHEET}'!A${rowNumber}:Y${rowNumber}`, valueRenderOption:"FORMATTED_VALUE"});
+  const current = await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID, range:`'${SHEET}'!A${rowNumber}:${lastColumn}${rowNumber}`, valueRenderOption:"FORMATTED_VALUE"});
   const fullRow = current.data.values?.[0] || [], cell = fullRow.slice(17);
   const clientNames=[obra.cliente];
   if (obra.clienteId) {const c=await db.collection('clientes').doc(text(obra.clienteId)).get();if(c.exists){const d=c.data();clientNames.push(d.nombre,d.razonSocial,d.razon_social,d.nombreFiscal)}}
@@ -179,12 +180,14 @@ async function syncBilling({db, sheets, requestedOt, obraId, email}) {
   if (due && !text(cell[2])) data.push({range:`'${SHEET}'!T${rowNumber}`, values:[[sheetDate(due)]]});
   if (due && !text(cell[3])) data.push({range:`'${SHEET}'!U${rowNumber}`, values:[[weekFromDate(due)]]});
   if (lastPayment.fecha && !text(cell[4])) data.push({range:`'${SHEET}'!V${rowNumber}`, values:[[weekFromDate(lastPayment.fecha)]]});
-  if (((invoiced > 0 && paid >= invoiced - 0.01) || norm(obra.cobranzaEstadoManual) === "cobrado") && norm(cell[7]) !== 'cobrado') data.push({range:`'${SHEET}'!Y${rowNumber}`, values:[["Cobrado"]]});
-  else if (!hasCredit && (paid > 0 || norm(obra.cobranzaEstadoManual) === "cobrado pendiente") && norm(cell[7]) !== "cobrado") data.push({range:`'${SHEET}'!Y${rowNumber}`, values:[["Cobrado pendiente"]]});
+  const status=norm(fullRow[layout.status]);
+  const statusRange=`'${SHEET}'!${statusColumn}${rowNumber}`;
+  if (((invoiced > 0 && paid >= invoiced - 0.01) || norm(obra.cobranzaEstadoManual) === "cobrado") && status !== 'cobrado') data.push({range:statusRange, values:[["Cobrado"]]});
+  else if (!hasCredit && (paid > 0 || norm(obra.cobranzaEstadoManual) === "cobrado pendiente") && status !== 'cobrado') data.push({range:statusRange, values:[["Cobrado pendiente"]]});
   if (data.length) {
-    const formulas=await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID,range:`'${SHEET}'!R${rowNumber}:Y${rowNumber}`,valueRenderOption:'FORMULA'});
+    const formulas=await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID,range:`'${SHEET}'!A${rowNumber}:${lastColumn}${rowNumber}`,valueRenderOption:'FORMULA'});
     const cells=formulas.data.values?.[0]||[];
-    for(let i=data.length-1;i>=0;i--){const column=data[i].range.match(/!([A-Z]+)/)[1].charCodeAt(0)-'R'.charCodeAt(0);if(text(cells[column]).startsWith('=')){if(column===3){data.splice(i,1);continue}throw Object.assign(new Error('La celda de destino contiene una fórmula; revisar antes de actualizar'),{status:409})}}
+    for(let i=data.length-1;i>=0;i--){const address=data[i].range.match(/!([A-Z]+)/)[1],column=address===statusColumn?layout.status:address.charCodeAt(0)-65;if(text(cells[column]).startsWith('=')){if(address==='U'){data.splice(i,1);continue}throw Object.assign(new Error('La celda de destino contiene una fórmula; revisar antes de actualizar'),{status:409})}}
     if(data.length)await sheets.spreadsheets.values.batchUpdate({spreadsheetId:SPREADSHEET_ID, requestBody:{valueInputOption:"USER_ENTERED", data}});
   }
   const signature = [numbers, lastInvoice.fecha || obra.ffc || "", due, payments.length, paid, obra.cobranzaEstadoManual || "", obra.estadoGestionFactCob || ""].join("|");
@@ -212,6 +215,10 @@ exports.sincronizarBaseMadreV120 = onRequest({region:"us-central1", invoker:"pub
     const db = admin.firestore();
     const auth = new google.auth.GoogleAuth({scopes:["https://www.googleapis.com/auth/spreadsheets"]});
     const sheets = google.sheets({version:"v4", auth});
+    if (['obras-fecha-estado','obras-fecha-reintentar'].includes(req.body?.mode)) {
+      res.set('Cache-Control','no-store');
+      return res.json(await require('./obrasSeguimientoApiV2').handleStatusDate(db,sheets,{spreadsheetId:SPREADSHEET_ID,sheetId:306299488,sheet:SHEET},req.body,email));
+    }
     if (text(req.body?.mode).toLowerCase() === "read-statistics") {
       res.set("Cache-Control", "no-store");
       return res.json(await require("./estadisticaSourceV1").load(sheets,email));
@@ -249,7 +256,7 @@ exports.sincronizarBaseMadreV120 = onRequest({region:"us-central1", invoker:"pub
       neto:net,
       bruto:Math.round(net * (1 + (num(p.ivaPct || p.iva || 21) || 21) / 100) * 100) / 100,
     };
-    const layout = await layoutCore.read(sheets, SPREADSHEET_ID, SHEET);
+    const layout = await layoutCore.read(sheets, SPREADSHEET_ID, SHEET,layoutCore.approvalNames);
   const otColumn = layoutCore.column(layout.ot);
   const lookup = await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID, range:`'${SHEET}'!${otColumn}3:${otColumn}`});
     const values = lookup.data.values || [];
@@ -266,7 +273,7 @@ exports.sincronizarBaseMadreV120 = onRequest({region:"us-central1", invoker:"pub
       if(norm(existing.data.values?.[0]?.[layout.cliente])!==norm(payload.cliente))throw Object.assign(new Error('El cliente de Base Madre no coincide con la OT'),{status:409});
     }
     const data=layoutCore.approvalData(SHEET,rowNumber,payload,date,week,layout);
-    if(found<0)data.push({range:`'${SHEET}'!Y${rowNumber}`,values:[["Pendiente"]]});
+    if(found<0)data.push({range:`'${SHEET}'!${layoutCore.column(layout.status)}${rowNumber}`,values:[["Pendiente"]]});
     await sheets.spreadsheets.values.batchUpdate({spreadsheetId:SPREADSHEET_ID,requestBody:{valueInputOption:"USER_ENTERED",data}});
     const verify = await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID, range:`'${SHEET}'!A${rowNumber}:AD${rowNumber}`});
     const actual = verify.data.values?.[0] || [];
@@ -274,7 +281,7 @@ exports.sincronizarBaseMadreV120 = onRequest({region:"us-central1", invoker:"pub
     const mark = {baseMadreSyncAt:new Date().toISOString(), baseMadreRow:rowNumber, baseMadreSpreadsheetId:SPREADSHEET_ID, baseMadreSyncVersion:"BACKEND-V120", baseMadreSyncBy:email};
     await db.collection("presupuestos").doc(p.id).set(mark, {merge:true});
     if (p.obraId) await db.collection("obras").doc(p.obraId).set(mark, {merge:true});
-    return res.json({ok:true, row:rowNumber, updated:found >= 0, payload, actual:{fecha:actual[layout.fecha], semana:actual[layout.semana], ot:actual[layout.ot], descripcion:actual[layout.descripcion], contacto:actual[layout.contacto], cliente:actual[layout.cliente], neto:actual[layout.neto], bruto:actual[layout.bruto], estado:actual[24]}});
+    return res.json({ok:true, row:rowNumber, updated:found >= 0, payload, actual:{fecha:actual[layout.fecha], semana:actual[layout.semana], ot:actual[layout.ot], descripcion:actual[layout.descripcion], contacto:actual[layout.contacto], cliente:actual[layout.cliente], neto:actual[layout.neto], bruto:actual[layout.bruto], estado:actual[layout.status]}});
   } catch (error) {
     console.error("Base Madre V120", error);
     return res.status(error.status || 502).json({ok:false, error:error.message || "No se pudo sincronizar la Base Madre"});

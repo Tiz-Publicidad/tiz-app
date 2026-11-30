@@ -113,7 +113,8 @@ function payloadFromBudget(p={}){
 async function sheetLayout(token){
   const d=await sheetsFetch('/values/'+encodeURIComponent(escSheetName(SHEET)+'!A2:AL2'),token);
   if(!window.TIZBaseMadreLayoutV1)throw Error('Falta cargar el mapa de columnas de Base Madre');
-  return window.TIZBaseMadreLayoutV1.layout(d.values?.[0]||[]);
+  const core=window.TIZBaseMadreLayoutV1;
+  return core.layout(d.values?.[0]||[],core.approvalNames);
 }
 async function findRow(ot,token,layout){
   if(!ot)return null;
@@ -152,13 +153,13 @@ async function syncBilling(obraOrId,{interactive=true,silent=false,token=''}={})
   const o=typeof obraOrId==='string'?(window.DB?.obras||[]).find(x=>x.id===obraOrId||base(x.ot)===base(obraOrId)):obraOrId;
   if(!o)throw new Error('No se encontró la OT para sincronizar Facturación/Cobranzas');
   const p=billingPayload(o);if(!p.ot)throw new Error('La OT no tiene número válido');
-  token=token||await getToken(interactive);const row=await findRow(p.ot,token);if(!row)throw new Error('La OT '+p.ot+' no existe en Base de datos');
+  token=token||await getToken(interactive);const layout=await sheetLayout(token),row=await findRow(p.ot,token,layout);if(!row)throw new Error('La OT '+p.ot+' no existe en Base de datos');
   const data=[];
   if(p.numeroFactura)data.push({range:escSheetName(SHEET)+'!R'+row+':S'+row,majorDimension:'ROWS',values:[[p.fechaFactura,p.numeroFactura]]});
   if(p.fechaProyectada)data.push({range:escSheetName(SHEET)+'!T'+row+':U'+row,majorDimension:'ROWS',values:[[p.fechaProyectada,p.semanaProyectada]]});
   if(p.semanaConfirmada)data.push({range:escSheetName(SHEET)+'!V'+row,majorDimension:'ROWS',values:[[p.semanaConfirmada]]});
-  if(p.cobrado)data.push({range:escSheetName(SHEET)+'!Y'+row,majorDimension:'ROWS',values:[['Cobrado']]});
-  else if(p.cobroParcial)data.push({range:escSheetName(SHEET)+'!Y'+row,majorDimension:'ROWS',values:[['Cobrado pendiente']]});
+  if(p.cobrado)data.push({range:escSheetName(SHEET)+'!'+window.TIZBaseMadreLayoutV1.column(layout.status)+row,majorDimension:'ROWS',values:[['Cobrado']]});
+  else if(p.cobroParcial)data.push({range:escSheetName(SHEET)+'!'+window.TIZBaseMadreLayoutV1.column(layout.status)+row,majorDimension:'ROWS',values:[['Cobrado pendiente']]});
   if(!data.length)return{ok:true,row,skipped:true,payload:p};
   await sheetsFetch('/values:batchUpdate',token,{method:'POST',body:JSON.stringify({valueInputOption:'USER_ENTERED',data})});
   const actual=await readRow(row,token);
@@ -166,7 +167,7 @@ async function syncBilling(obraOrId,{interactive=true,silent=false,token=''}={})
   const mark={baseMadreFactCobSyncAt:new Date().toISOString(),baseMadreFactCobSignature:p.signature,baseMadreRow:row,baseMadreFactCobSyncVersion:VERSION};
   if(o.id&&typeof window.updateDoc_==='function')try{await window.updateDoc_('obras',o.id,mark);Object.assign(o,mark)}catch(e){console.warn('[TIZ V117] No se pudo guardar marca de sincronización',e)}
   if(!silent)window.showToast?.('Facturación/Cobranzas de OT '+p.ot+' sincronizada con la planilla ✓');
-  return{ok:true,row,payload:p,actual:{fechaFactura:actual[17],numeroFactura:actual[18],fechaProyectada:actual[19],semanaProyectada:actual[20],semanaConfirmada:actual[21],estado:actual[24]}};
+  return{ok:true,row,payload:p,actual:{fechaFactura:actual[17],numeroFactura:actual[18],fechaProyectada:actual[19],semanaProyectada:actual[20],semanaConfirmada:actual[21],estado:actual[layout.status]}};
 }
 async function readRow(row,token){
   const range=encodeURIComponent(escSheetName(SHEET)+'!A'+row+':AD'+row);
@@ -176,14 +177,14 @@ async function readRow(row,token){
 async function verifyRow(row,payload,token,layout){
   layout=layout||await sheetLayout(token);
   const values=await readRow(row,token);
-  const ot=base(values[layout.ot]),cliente=norm(values[layout.cliente]),neto=N(values[layout.neto]),estado=norm(values[24]);
+  const ot=base(values[layout.ot]),cliente=norm(values[layout.cliente]),neto=N(values[layout.neto]),estado=norm(values[layout.status]);
   const errors=[];
   if(ot!==base(payload.ot))errors.push('OT distinta');
   if(cliente!==norm(payload.cliente))errors.push('cliente distinto');
   if(Math.abs(neto-N(payload.neto))>0.01)errors.push('neto distinto');
   if(!['pendiente','entregado','cobrado','cobrado pendiente'].includes(estado))errors.push('estado operativo inválido');
   if(errors.length)throw new Error('Base Madre escribió la fila '+row+' pero la verificación falló: '+errors.join(', '));
-  return {ok:true,row,ot,cliente:values[layout.cliente],neto,estado:values[24]};
+  return {ok:true,row,ot,cliente:values[layout.cliente],neto,estado:values[layout.status]};
 }
 async function updateExisting(row,payload,token,layout){
   layout=layout||await sheetLayout(token);
@@ -214,7 +215,7 @@ async function appendNew(payload,token,layout){
     appendRows:async(sheetId,length)=>sheetsFetch(':batchUpdate',token,{method:'POST',body:JSON.stringify({requests:[{appendDimension:{sheetId,dimension:'ROWS',length}}]})})
   });
   const data=window.TIZBaseMadreLayoutV1.approvalData(SHEET,row,payload,fmtDate(),isoWeek(),layout);
-  data.push({range:escSheetName(SHEET)+'!Y'+row,values:[[payload.estado]]});
+  data.push({range:escSheetName(SHEET)+'!'+window.TIZBaseMadreLayoutV1.column(layout.status)+row,values:[[payload.estado]]});
   await sheetsFetch('/values:batchUpdate',token,{method:'POST',body:JSON.stringify({valueInputOption:'USER_ENTERED',data})});
   return row;
 }
@@ -299,7 +300,7 @@ window.verificarBaseMadreTIZV116=async function(idOrNro){
   const token=await getToken(true),payload=payloadFromBudget(p),layout=await sheetLayout(token),row=await findRow(payload.ot,token,layout);
   if(!row)return{ok:false,row:null,reason:'no existe en Base Madre',payload};
   const values=await readRow(row,token);
-  return{ok:true,row,payload,actual:{fecha:values[layout.fecha],semana:values[layout.semana],ot:values[layout.ot],descripcion:values[layout.descripcion],contacto:values[layout.contacto],cliente:values[layout.cliente],neto:values[layout.neto],bruto:values[layout.bruto],estado:values[24]}};
+  return{ok:true,row,payload,actual:{fecha:values[layout.fecha],semana:values[layout.semana],ot:values[layout.ot],descripcion:values[layout.descripcion],contacto:values[layout.contacto],cliente:values[layout.cliente],neto:values[layout.neto],bruto:values[layout.bruto],estado:values[layout.status]}};
 };
 window.repararBaseMadreAprobadaV111=async function(idOrNro){
   const key=base(idOrNro),p=(window.DB?.presupuestos||[]).find(x=>x.id===idOrNro)||(window.DB?.presupuestos||[]).filter(x=>base(x?.nro||x?.cotizacionBase)===key).sort((a,b)=>String(b?.revision||'').localeCompare(String(a?.revision||''),undefined,{numeric:true}))[0];
