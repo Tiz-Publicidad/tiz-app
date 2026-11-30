@@ -44,7 +44,18 @@
     await appendRows(grid.sheetId,100);
     return grid.rowCount+1;
   }
-  async function read(sheets,spreadsheetId,sheet,fields=names){const r=await sheets.spreadsheets.values.get({spreadsheetId,range:"'"+sheet+"'!A2:AL2",valueRenderOption:'FORMATTED_VALUE'});return layout(r.data.values?.[0]||[],fields);}
+  async function read(sheets,spreadsheetId,sheet,fields=names){
+    const request={spreadsheetId,range:"'"+sheet+"'!A2:AL2",valueRenderOption:'FORMATTED_VALUE'};
+    for(let attempt=0;;attempt++){
+      try{
+        const response=await sheets.spreadsheets.values.get(request);
+        return layout(response.data.values?.[0]||[],fields);
+      }catch(error){
+        if(attempt>=3||Number(error.response?.status??error.status??error.code)!==429)throw error;
+        await new Promise(resolve=>setTimeout(resolve,1000*(2**attempt)+Math.random()*500));
+      }
+    }
+  }
   async function readWorks(sheets,spreadsheetId,sheet){
     const prefix="'"+sheet.replace(/'/g,"''")+"'!",headerRange=prefix+'A2:AL2';
     const header=await sheets.spreadsheets.values.get({spreadsheetId,range:headerRange,valueRenderOption:'FORMATTED_VALUE'});
