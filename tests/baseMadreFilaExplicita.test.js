@@ -6,12 +6,13 @@ const path = require('node:path');
 
 function fixture({occupied = false, existing = false, billing = false, weekFormula = '', extra = {}, shifted = false, duplicate = false, hidden = false} = {}) {
   const rows = new Map([[420, {C:'4754'}]]);
-  if (existing || billing) rows.set(421, {C:'4755', F:'Farmacity', I:'dato de producción'});
+  if (existing || billing) rows.set(421, {C:'4755', F:'Cliente de prueba', I:'dato de producción'});
   if (occupied) rows.set(421, {I:'dato de otra OT'});
   if (weekFormula || Object.keys(extra).length) rows.set(421, {...rows.get(421), ...(weekFormula ? {U:weekFormula} : {}), ...extra});
-  if(duplicate)rows.set(422,{C:'4755',F:'Farmacity'});
+  if(duplicate)rows.set(422,{C:'4755',F:'Cliente de prueba'});
   if(shifted)for(const [r,values] of rows)rows.set(r,Object.fromEntries(Object.entries(values).map(([c,v])=>[c>='B'&&c<='I'?String.fromCharCode(c.charCodeAt(0)+1):c,v])));
   const headers=['Fecha',...(shifted?['F de Prod']:[]),'Sem','OT/CT','Descripcion de la obra','Arquitecto','Cliente','Neto','Bruto'];
+  Object.assign(headers,{24:'fecha entrega',25:'Status'});
   const otColumn=shifted?'D':'C';
   const calls = [];
   let rowCount=2205;
@@ -26,7 +27,7 @@ function fixture({occupied = false, existing = false, billing = false, weekFormu
         const arr = Array.from({length:Math.max(422,...rows.keys())-2}, (_,i) => [rows.get(i+3)?.[otColumn] || '']);
         return {data:{values:arr}};
       }
-      const m = range.match(/!A(\d+):(?:AD|AL|Y)(\d+)/);
+      const m = range.match(/!A(\d+):(?:AD|AL|Z)(\d+)/);
       if (m) {
         const values=Array.from({length:Number(m[2])-Number(m[1])+1},(_,offset)=>{
           const r=rows.get(Number(m[1])+offset)||{};
@@ -44,9 +45,9 @@ function fixture({occupied = false, existing = false, billing = false, weekFormu
     },
     append: async () => {throw new Error('No debe usarse values.append')},
   }}};
-  const budget={id:'p1',nro:'4755',estado:'Aprobado',cliente:'Farmacity',desc:'Placa DT Suc 79',importe:58513.2};
+  const budget={id:'p1',nro:'4755',estado:'Aprobado',cliente:'Cliente de prueba',desc:'Trabajo de prueba',importe:58513.2};
   const docs = [budget];
-  const obra={id:'o1',ot:'4755',cliente:'Farmacity',comprobantesArca:[{numeroCompleto:'00009-00000001',fecha:'2026-09-29',neto:100,iva:21,total:121,fechaVencimientoPago:'2026-10-29'}],cobros:[{importe:50,retenciones:10,fecha:'2026-09-29'}]};
+  const obra={id:'o1',ot:'4755',cliente:'Cliente de prueba',comprobantesArca:[{numeroCompleto:'00009-00000001',fecha:'2026-09-29',neto:100,iva:21,total:121,fechaVencimientoPago:'2026-10-29'}],cobros:[{importe:50,retenciones:10,fecha:'2026-09-29'}]};
   const firestore = {collection: name => ({
     limit: () => ({get: async () => ({docs: (name==='presupuestos'?docs:billing?[obra]:[]).map(x=>({id:x.id,data:()=>x}))})}),
     doc: () => ({set: async () => {},get:async()=>({exists:true,id:obra.id,data:()=>obra})}),
@@ -60,11 +61,11 @@ function fixture({occupied = false, existing = false, billing = false, weekFormu
   return {handler:exports.sincronizarBaseMadreV120,req,response,calls,rows};
 }
 
-test('alta nueva escribe A:H e Y de una fila explícita sin desplazar columnas',async()=>{
+test('alta nueva escribe A:H y Z de una fila explícita sin desplazar columnas',async()=>{
   const x=fixture();await x.handler(x.req,x.response);
   assert.equal(x.response.statusCode,200);
   assert.equal(x.response.body.row,421);
-  assert.deepEqual(x.calls.map(c=>c.range),["'Base de datos'!A421:H421","'Base de datos'!Y421"]);
+  assert.deepEqual(x.calls.map(c=>c.range),["'Base de datos'!A421:H421","'Base de datos'!Z421"]);
   assert.equal(x.rows.get(421).C,'4755');
 });
 test('salta una fila con datos ajenos y no sobrescribe Producción',async()=>{
@@ -80,10 +81,10 @@ test('reintento de OT existente actualiza solo A:H en la fila encontrada',async(
   assert.deepEqual(x.calls.map(c=>c.range),["'Base de datos'!A421:H421"]);
   assert.equal(x.rows.get(421).I,'dato de producción');
 });
-test('facturación y cobro respetan las columnas R:S, T:U, V e Y',async()=>{
+test('facturación y cobro respetan las columnas R:S, T:U, V y Z',async()=>{
   const x=fixture({billing:true});await x.handler(x.req,x.response);
   assert.equal(x.response.statusCode,200);
-  assert.deepEqual(x.calls.map(c=>c.range),["'Base de datos'!S421","'Base de datos'!R421","'Base de datos'!T421","'Base de datos'!U421","'Base de datos'!V421","'Base de datos'!Y421"]);
+  assert.deepEqual(x.calls.map(c=>c.range),["'Base de datos'!S421","'Base de datos'!R421","'Base de datos'!T421","'Base de datos'!U421","'Base de datos'!V421","'Base de datos'!Z421"]);
   assert.equal(x.calls[5].values[0][0],'Cobrado pendiente');
   assert.equal(x.rows.get(421).I,'dato de producción');
 });
@@ -116,14 +117,14 @@ test('columna F de Prod: reintento actualiza la OT existente en D y conserva Pro
  const x=fixture({existing:true,shifted:true});x.rows.get(421).B='20/10/26';
  await x.handler(x.req,x.response);
  assert.equal(x.response.statusCode,200);assert.equal(x.response.body.row,421);assert.equal(x.response.body.updated,true);
- assert.equal(x.rows.get(421).D,'4755');assert.equal(x.rows.get(421).G,'Farmacity');assert.equal(x.rows.get(421).B,'20/10/26');assert.equal(x.rows.get(421).J,'dato de producción');
+ assert.equal(x.rows.get(421).D,'4755');assert.equal(x.rows.get(421).G,'Cliente de prueba');assert.equal(x.rows.get(421).B,'20/10/26');assert.equal(x.rows.get(421).J,'dato de producción');
  assert.deepEqual(x.calls.map(c=>c.range),["'Base de datos'!A421:A421","'Base de datos'!C421:I421"]);
  assert.equal(x.rows.has(422),false);
 });
 test('alta con F de Prod escribe en las columnas actuales y deja B vacía',async()=>{
  const x=fixture({shifted:true});await x.handler(x.req,x.response);
  assert.equal(x.response.statusCode,200);assert.equal(x.rows.get(421).D,'4755');assert.equal(x.rows.get(421).B,undefined);
- assert.equal(x.rows.get(421).G,'Farmacity');assert.equal(x.rows.get(421).H,58513.2);assert.equal(x.rows.get(421).I,70800.97);
+ assert.equal(x.rows.get(421).G,'Cliente de prueba');assert.equal(x.rows.get(421).H,58513.2);assert.equal(x.rows.get(421).I,70800.97);
 });
 test('no elige arbitrariamente entre dos filas de la OT al sincronizar aprobación',async()=>{
  const x=fixture({existing:true,shifted:true,duplicate:true});await x.handler(x.req,x.response);assert.equal(x.response.statusCode,409);assert.equal(x.calls.length,0);
