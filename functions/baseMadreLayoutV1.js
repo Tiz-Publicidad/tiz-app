@@ -8,6 +8,7 @@
   const norm=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
   const names={fecha:['fecha'],semana:['sem','semana'],ot:['ot ct','ot','ct'],descripcion:['descripcion de la obra','descripcion'],contacto:['arquitecto','contacto'],cliente:['cliente'],neto:['neto'],bruto:['bruto']};
   const workNames={ot:names.ot,descripcion:names.descripcion,cliente:names.cliente,status:['status','estado','estado de la obra']};
+  const approvalNames={...names,status:workNames.status};
   function layout(headers,fields=names){
     const h=headers.map(norm),out={};
     for(const [key,aliases] of Object.entries(fields)){
@@ -43,7 +44,7 @@
     await appendRows(grid.sheetId,100);
     return grid.rowCount+1;
   }
-  async function read(sheets,spreadsheetId,sheet){const r=await sheets.spreadsheets.values.get({spreadsheetId,range:"'"+sheet+"'!A2:AL2",valueRenderOption:'FORMATTED_VALUE'});return layout(r.data.values?.[0]||[]);}
+  async function read(sheets,spreadsheetId,sheet,fields=names){const r=await sheets.spreadsheets.values.get({spreadsheetId,range:"'"+sheet+"'!A2:AL2",valueRenderOption:'FORMATTED_VALUE'});return layout(r.data.values?.[0]||[],fields);}
   async function readWorks(sheets,spreadsheetId,sheet){
     const prefix="'"+sheet.replace(/'/g,"''")+"'!",headerRange=prefix+'A2:AL2';
     const header=await sheets.spreadsheets.values.get({spreadsheetId,range:headerRange,valueRenderOption:'FORMATTED_VALUE'});
@@ -55,5 +56,5 @@
     const size=Math.max(0,...values.slice(0,keys.length).map(v=>v.values?.length||0));
     return Array.from({length:size},(_,i)=>({row:i+3,...Object.fromEntries(keys.map((k,j)=>[k==='descripcion'?'desc':k,String(values[j]?.values?.[i]?.[0]??'').trim()]))}));
   }
-  return {layout,column,approvalData,emptyRow,nextFreeRow,read,readWorks};
+  return {layout,column,approvalData,emptyRow,nextFreeRow,read,readWorks,workNames,approvalNames};
 });

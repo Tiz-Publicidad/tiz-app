@@ -3,6 +3,18 @@
 'use strict';
 const C=window.TIZObrasSeguimientoCoreV2,E=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const S={query:'',states:new Set(['Pendiente','Cobrado pendiente']),qualityQuery:'',qualityAll:false,deadlineQuery:'',deadlinePhase:'',deadlineIncidents:true,syncing:false,message:'',error:'',unmatched:[],modal:null,saving:false,qualityKey:'',replanFilters:{desde:'',hasta:'',etapa:'',motivo:'',responsabilidad:'',query:''}};
+window.obrasFechaEstadoApiV1=async body=>{
+ const {getAuth}=await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
+ const session=getAuth().currentUser;
+ if(!session)throw Error('Iniciá sesión en TIZ.');
+ const response=await fetch('https://us-central1-tiz---app.cloudfunctions.net/sincronizarBaseMadreV120',{
+  signal:AbortSignal.timeout(65000),method:'POST',
+  headers:{Authorization:'Bearer '+await session.getIdToken(),'Content-Type':'application/json'},body:JSON.stringify(body)
+ });
+ const result=await response.json();
+ if(!response.ok||result.ok!==true)throw Error(result.error||'No se pudo guardar la fecha real.');
+ return result;
+};
 const order=v=>Number(String(v||'').match(/\d+/)?.[0])||-1;
 const consulta={email:'',works:[],busy:false,loaded:false,error:'',generation:0,local:new Map()};
 const user=()=>window.currentUser,usesConsulta=()=>window.currentPage==='obras'&&!!user();
@@ -18,13 +30,34 @@ const workAlerts=g=>g.estado==='Cobrado'&&!g.seguimiento.planificadoPorCalidad&&
 const date=v=>{const d=C.iso(v);return d?d.slice(8,10)+'/'+d.slice(5,7)+'/'+d.slice(0,4):'—';};
 const badge=s=>'<span class="o2-badge '+(s==='Cobrado'?'o2-paid':s==='Entregado'?'o2-delivered':'')+'">'+E(s)+'</span>';
 const statusSaving=new Set();
+const statusDateKind=estado=>estado==='Producida'?'produccion':estado==='Entregado'?'entrega':'';
 let statusRenderPending=false;
 const statusCell=g=>C.canStatus(user())&&g.estado!=='Baja'?'<select class="o2-badge o2-status" data-o2-status="'+E(g.id)+'" aria-label="Estado de CT/OT '+E(g.ot||g.id)+'" '+(statusSaving.has(g.id)?'disabled aria-busy="true"':'')+'>'+C.EDITABLE_STATES.map(s=>'<option value="'+E(s)+'" '+(s===g.estado?'selected':'')+'>'+E(s)+'</option>').join('')+'</select>':badge(g.estado);
+function mergeWorkPatch(w,patch){
+ for(const [path,value] of Object.entries(patch)){
+  const keys=path.split('.');let target=w;
+  for(const key of keys.slice(0,-1))target=target[key]={...target[key]};
+  target[keys.at(-1)]=value;
+ }
+}
 function applyWorkPatches(patches){
  // Invalida consultas que empezaron antes de guardar y conserva los datos de la baja.
  consulta.generation++;consulta.busy=false;
- for(const p of patches){for(const list of [window.DB?.obras||[],consulta.works]){const w=list.find(w=>w.id===p.id);if(w)Object.assign(w,p.patch);}}
+ for(const p of patches){for(const list of [window.DB?.obras||[],consulta.works]){const w=list.find(w=>w.id===p.id);if(w)mergeWorkPatch(w,p.patch);}}
  S.qualityKey='';render();renderQuality();
+}
+function askStatusDate(g,kind){
+ const title=kind==='entrega'?'Fecha real de entrega':'Fecha real de producción';
+ const current=kind==='entrega'?g.members.map(C.deliveryDay).find(Boolean):g.seguimiento.produccionReal;
+ const modal=document.createElement('dialog');
+ modal.className='o2-dialog';
+ modal.setAttribute('aria-label',title);
+ modal.innerHTML='<form method="dialog"><h3>'+title+'</h3><p class="o2-muted">CT/OT '+E(g.ot||g.id)+' · '+E(g.desc)+'</p><label>'+title+'<input name="fecha" type="date" value="'+E(current||'')+'" max="'+C.day()+'" required autofocus></label><div class="o2-actions"><button type="submit" class="btn btn-primary" value="guardar">Guardar estado y fecha</button><button type="submit" class="btn btn-ghost" value="cancelar" formnovalidate>Cancelar</button></div></form>';
+ document.body.appendChild(modal);
+ return new Promise(resolve=>{
+  modal.addEventListener('close',()=>{const value=modal.returnValue==='guardar'?modal.querySelector('input').value:'';modal.remove();resolve(value);},{once:true});
+  modal.showModal();
+ });
 }
 async function saveStatus(select){
  const id=select.dataset.o2Status,g=select.__workGroup||groups().find(g=>g.ids.includes(id)),estado=select.value;
@@ -38,15 +71,44 @@ async function saveStatus(select){
  const session=user();
  statusSaving.add(id);select.disabled=true;select.setAttribute('aria-busy','true');S.error='';S.message='';
  try{
-  const patches=await window.cambiarEstadoObraV1(g.ids,estado,select.__expectedStates||Object.fromEntries(g.members.map(w=>[w.id,w.estado])));
+  const anteriores=select.__expectedStates||Object.fromEntries(g.members.map(w=>[w.id,w.estado]));
+  const kind=statusDateKind(estado);
+  let result;
+  if(kind){
+   const fechaReal=await askStatusDate(g,kind);
+   if(!fechaReal||user()!==session){select.value=g.estado;return;}
+   if(C.iso(fechaReal)!==fechaReal||fechaReal>C.day())throw Error('Ingresá una fecha real válida, hasta hoy.');
+   result=await window.obrasFechaEstadoApiV1({mode:'obras-fecha-estado',ids:g.ids,estado,anteriores,fechaReal});
+  }else result={patches:await window.cambiarEstadoObraV1(g.ids,estado,anteriores)};
   if(user()!==session)return;
   // Una consulta iniciada antes de guardar no debe recuperar el estado anterior.
   consulta.generation++;consulta.busy=false;
-  for(const p of patches){for(const list of [window.DB?.obras||[],consulta.works]){const w=list.find(w=>w.id===p.id);if(w)Object.assign(w,p.patch);}}
+  for(const p of result.patches){for(const list of [window.DB?.obras||[],consulta.works]){const w=list.find(w=>w.id===p.id);if(w)mergeWorkPatch(w,p.patch);}}
   S.message='CT/OT '+(g.ot||g.id)+': estado actualizado a '+estado+'.';S.qualityKey='';
+  if(result.syncError){
+   S.error=result.syncError;S.states.add(estado);
+   const filter=document.querySelector('[data-o2-state="'+estado+'"]');
+   if(filter)filter.checked=true;
+  }
+  else if(kind)S.message+=' Fecha guardada en TIZ 2026.';
   window.showToast?.(S.message);
- }catch(e){if(user()===session)S.error=e.message||'No se pudo guardar el estado. Volvé a intentarlo.';}
- finally{statusSaving.delete(id);if(user()===session){select.blur?.();render();renderQuality();}}
+ }catch(e){if(user()===session){select.value=g.estado;S.error=e.message||'No se pudo guardar el estado. Volvé a intentarlo.';}}
+ finally{statusSaving.delete(id);if(user()===session){select.disabled=false;select.removeAttribute?.('aria-busy');select.blur?.();render();renderQuality();}}
+}
+function pendingDateButtons(g){
+ if(!C.canStatus(user()))return '';
+ return g.members.flatMap(w=>Object.entries((window.DB?.obras||[]).find(local=>local.id===w.id)?.fechasRealesPlanillaV1||w.fechasRealesPlanillaV1||{}).filter(([,job])=>job.pending).map(([kind])=>'<button class="btn btn-ghost btn-sm" data-o2-date-retry="'+E(w.id)+'" data-kind="'+E(kind)+'">Reintentar fecha de '+(kind==='entrega'?'entrega':'producción')+'</button>')).join('');
+}
+async function retryDate(button){
+ const session=user(),id=button.dataset.o2DateRetry,kind=button.dataset.kind;
+ button.disabled=true;S.error='';S.message='';
+ try{
+  await window.obrasFechaEstadoApiV1({mode:'obras-fecha-reintentar',id,kind});
+  if(user()!==session)return;
+  S.message='Fecha guardada en TIZ 2026.';
+  applyWorkPatches([{id,patch:{['fechasRealesPlanillaV1.'+kind]:{pending:false}}}]);
+ }catch(e){if(user()===session){S.error=e.message;renderRows();}}
+ finally{button.disabled=false;}
 }
 const oldEditButton=g=>'<button class="btn btn-ghost btn-sm" data-o2-edit="'+E(g.id)+'">'+(C.canProduction(user())?'Seguimiento / estadística':'Ver seguimiento')+'</button>';
 const editButton=g=>g.estado==='Baja'?'':oldEditButton(g);
@@ -87,7 +149,7 @@ function renderRows(){const body=document.getElementById('obras2-body');if(!body
  const focused=document.activeElement;
  if(statusSaving.size||focused?.matches?.('[data-o2-status]')&&body.contains(focused)){statusRenderPending=true;return;}
  statusRenderPending=false;const all=groups(),today=C.day(),q=C.norm(S.query),shown=all.filter(g=>S.states.has(g.estado)&&(!q||C.norm([g.ot,g.desc,g.cliente].join(' ')).includes(q)));
- document.getElementById('obras2-count').textContent=usesConsulta()&&!consulta.loaded&&!localWorksFallback()?(consulta.busy?'Cargando obras…':'No se pudo cargar el listado'):shown.length+' de '+all.length+' obras';const rowsHTML=shown.map(g=>'<tr><td>'+date(g.fechaAlta)+'</td><td>'+E(g.semana||'—')+'</td><td><b>'+E(g.ot||'Sin OT')+'</b> <span data-ap-drive-ot="'+E(g.ot)+'" data-ap-drive-id="'+E(g.id)+'"></span></td><td>'+E(g.desc||'—')+'</td><td>'+E(g.cliente||'—')+'</td><td>'+productionDate(g)+plannedDays(g,'produccion')+'</td><td>'+deliveryCell(g,today)+'</td><td>'+placementDate(g)+plannedDays(g,'colocacion')+'</td><td>'+statusCell(g)+'</td><td>'+editButton(g)+'</td></tr>').join('')||'<tr><td colspan="10" class="o2-muted">'+(usesConsulta()&&!consulta.loaded&&!localWorksFallback()?(consulta.busy?'Cargando el listado de obras…':'No se pudo cargar el listado. Usá «Actualizar obras» para reintentar.'):'No hay obras para los estados y la búsqueda seleccionados.')+'</td></tr>';
+ document.getElementById('obras2-count').textContent=usesConsulta()&&!consulta.loaded&&!localWorksFallback()?(consulta.busy?'Cargando obras…':'No se pudo cargar el listado'):shown.length+' de '+all.length+' obras';const rowsHTML=shown.map(g=>'<tr><td>'+date(g.fechaAlta)+'</td><td>'+E(g.semana||'—')+'</td><td><b>'+E(g.ot||'Sin OT')+'</b> <span data-ap-drive-ot="'+E(g.ot)+'" data-ap-drive-id="'+E(g.id)+'"></span></td><td>'+E(g.desc||'—')+'</td><td>'+E(g.cliente||'—')+'</td><td>'+productionDate(g)+plannedDays(g,'produccion')+'</td><td>'+deliveryCell(g,today)+'</td><td>'+placementDate(g)+plannedDays(g,'colocacion')+'</td><td>'+statusCell(g)+pendingDateButtons(g)+'</td><td>'+editButton(g)+'</td></tr>').join('')||'<tr><td colspan="10" class="o2-muted">'+(usesConsulta()&&!consulta.loaded&&!localWorksFallback()?(consulta.busy?'Cargando el listado de obras…':'No se pudo cargar el listado. Usá «Actualizar obras» para reintentar.'):'No hay obras para los estados y la búsqueda seleccionados.')+'</td></tr>';
  // No reemplazar controles si otra colección disparó un refresh sin cambios de filas.
  if(body.__rowsHTML!==rowsHTML){body.innerHTML=rowsHTML;body.__rowsHTML=rowsHTML;}
  const byId=new Map(shown.flatMap(g=>g.ids.map(id=>[id,g])));
@@ -184,7 +246,7 @@ function renderQualityRows(){const target=document.getElementById('obras2-qualit
  all.sort((a,b)=>Number(workAlerts(b).length>0)-Number(workAlerts(a).length>0)||String(a.colocacionPrevista||'9999').localeCompare(b.colocacionPrevista||'9999'));
  target.innerHTML=all.map(g=>'<article class="o2-quality-row"><b>'+E(g.ot||'Sin OT')+'</b><div>'+E(g.cliente)+' · '+E(g.desc)+'<p class="o2-muted">Producción: '+date(g.produccionPrevista)+' · Colocación: '+date(g.colocacionPrevista)+'</p>'+workAlerts(g).map(a=>'<div class="o2-alert">'+E(a.text)+' · '+date(a.date)+(a.days<0?' · Vencido':a.days===0?' · Hoy':' · En '+a.days+' día(s)')+'</div>').join('')+'</div>'+editButton(g)+'</article>').join('')||'<p class="o2-muted">No hay obras para esta búsqueda.</p>';
 }
-document.addEventListener('click',e=>{const b=e.target.closest?.('[data-o2-edit],[data-o2-close],[data-o2-sync],[data-o2-stats],[data-o2-read-refresh],[data-o2-all],[data-o2-quality-all]');if(!b||S.saving)return;if(b.hasAttribute('data-o2-edit'))open(b.dataset.o2Edit);else if(b.hasAttribute('data-o2-close'))close();else if(b.hasAttribute('data-o2-sync'))sync();else if(b.hasAttribute('data-o2-stats'))stats();else if(b.hasAttribute('data-o2-read-refresh'))void loadConsulta();else if(b.hasAttribute('data-o2-quality-all')){S.qualityAll=!S.qualityAll;S.qualityKey='';renderQuality();}else{S.states=new Set(C.STATES.filter(s=>s!=='Baja'));document.querySelectorAll('[data-o2-state]').forEach(c=>c.checked=true);renderRows();}});
+document.addEventListener('click',e=>{const b=e.target.closest?.('[data-o2-edit],[data-o2-close],[data-o2-sync],[data-o2-stats],[data-o2-read-refresh],[data-o2-date-retry],[data-o2-all],[data-o2-quality-all]');if(!b||S.saving)return;if(b.hasAttribute('data-o2-edit'))open(b.dataset.o2Edit);else if(b.hasAttribute('data-o2-close'))close();else if(b.hasAttribute('data-o2-sync'))sync();else if(b.hasAttribute('data-o2-stats'))stats();else if(b.hasAttribute('data-o2-read-refresh'))void loadConsulta();else if(b.hasAttribute('data-o2-date-retry'))void retryDate(b);else if(b.hasAttribute('data-o2-quality-all')){S.qualityAll=!S.qualityAll;S.qualityKey='';renderQuality();}else{S.states=new Set(C.STATES.filter(s=>s!=='Baja'));document.querySelectorAll('[data-o2-state]').forEach(c=>c.checked=true);renderRows();}});
 document.addEventListener('change',e=>{if(e.target.matches?.('[data-o2-status]'))void saveStatus(e.target);});
 document.addEventListener('focusout',e=>{if(e.target.matches?.('[data-o2-status]')&&statusRenderPending)setTimeout(()=>{if(window.currentPage==='obras'&&!statusSaving.size)renderRows();},0);});
 document.addEventListener('submit',e=>{if(e.target.id==='obras2-form'){e.preventDefault();save(e.target);}});
