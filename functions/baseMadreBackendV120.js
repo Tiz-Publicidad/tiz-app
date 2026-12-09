@@ -82,8 +82,20 @@ async function operator(req) {
   if (!email.endsWith("@tizpublicidad.com") && email !== "reta.paulo@gmail.com") throw Object.assign(new Error("Usuario sin permiso"), {status:403});
   return email;
 }
-async function findBudget(db, requestedOt) {
-  const snap = await db.collection("presupuestos").limit(2000).get();
+async function findBudget(db, requestedOt, presupuestoId) {
+  const budgets = db.collection("presupuestos");
+  if (presupuestoId) {
+    if (presupuestoId.includes("/")) throw Object.assign(new Error("Identificador de presupuesto inválido"), {status:400});
+    const doc = await budgets.doc(presupuestoId).get();
+    if (!doc.exists) return null;
+    const p = doc.data();
+    if (otBase(p.nro || p.nroPresupuesto || p.cotizacionBase) !== requestedOt ||
+        !approved(p.estado || p.status || p.estadoRevision)) {
+      throw Object.assign(new Error("El presupuesto no está aprobado para la OT solicitada"), {status:409});
+    }
+    return {...p, id:doc.id};
+  }
+  const snap = await budgets.limit(2000).get();
   return snap.docs.map((doc) => ({id:doc.id, ...doc.data()}))
     .filter((p) => otBase(p.nro || p.nroPresupuesto || p.cotizacionBase) === requestedOt && approved(p.estado || p.status || p.estadoRevision))
     .sort((a,b) => text(b.revision || "").localeCompare(text(a.revision || ""), undefined, {numeric:true}))[0] || null;
@@ -243,10 +255,10 @@ exports.sincronizarBaseMadreV120 = onRequest({region:"us-central1", invoker:"pub
     if (text(req.body?.mode).toLowerCase() === "billing") {
       return res.json(await syncBilling({db, sheets, requestedOt, obraId:req.body?.obraId, email}));
     }
-    const p = await findBudget(db, requestedOt);
+    const p = await findBudget(db, requestedOt, text(req.body?.presupuestoId));
     if (!p) throw Object.assign(new Error(`No se encontró la OT aprobada ${requestedOt}`), {status:404});
     const logistics = p.entregaLogistica || p.logistica || {};
-    const net = totalBudget(p);
+    const net = Math.round((totalBudget(p) + Number.EPSILON) * 100) / 100;
     if (!text(p.cliente) || net <= 0) throw Object.assign(new Error("La OT no tiene cliente o importe válido"), {status:422});
     const payload = {
       ot:requestedOt,
@@ -275,11 +287,24 @@ exports.sincronizarBaseMadreV120 = onRequest({region:"us-central1", invoker:"pub
     const data=layoutCore.approvalData(SHEET,rowNumber,payload,date,week,layout);
     if(found<0)data.push({range:`'${SHEET}'!${layoutCore.column(layout.status)}${rowNumber}`,values:[["Pendiente"]]});
     await sheets.spreadsheets.values.batchUpdate({spreadsheetId:SPREADSHEET_ID,requestBody:{valueInputOption:"USER_ENTERED",data}});
-    const verify = await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID, range:`'${SHEET}'!A${rowNumber}:AD${rowNumber}`});
+    const verify = await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID, range:`'${SHEET}'!A${rowNumber}:${layoutCore.column(Math.max(...Object.values(layout)))}${rowNumber}`, valueRenderOption:"UNFORMATTED_VALUE"});
     const actual = verify.data.values?.[0] || [];
     if (otBase(actual[layout.ot]) !== requestedOt || norm(actual[layout.cliente]) !== norm(payload.cliente)) throw new Error("La verificación final de la fila falló");
+    const amountMatches = (column, expected) => typeof actual[column] === "number" &&
+      Math.round(actual[column] * 100) === Math.round(expected * 100);
+    if (!amountMatches(layout.neto, payload.neto) || !amountMatches(layout.bruto, payload.bruto)) {
+      throw new Error("El neto o bruto de TIZ 2026 no coincide con el presupuesto aprobado");
+    }
     const mark = {baseMadreSyncAt:new Date().toISOString(), baseMadreRow:rowNumber, baseMadreSpreadsheetId:SPREADSHEET_ID, baseMadreSyncVersion:"BACKEND-V120", baseMadreSyncBy:email};
-    await db.collection("presupuestos").doc(p.id).set(mark, {merge:true});
+    const presupuestoRef = db.collection("presupuestos").doc(p.id);
+    await db.runTransaction(async tx => {
+      const current = (await tx.get(presupuestoRef)).data();
+      if (!current || !approved(current.estado || current.status || current.estadoRevision) ||
+          current.baseMadrePrecioPendiente !== p.baseMadrePrecioPendiente || totalBudget(current) !== totalBudget(p)) {
+        throw Object.assign(new Error("El presupuesto cambió durante la sincronización; se reintentará el precio vigente"), {status:409});
+      }
+      tx.set(presupuestoRef, {...mark, baseMadrePrecioPendiente:null}, {merge:true});
+    });
     if (p.obraId) await db.collection("obras").doc(p.obraId).set(mark, {merge:true});
     return res.json({ok:true, row:rowNumber, updated:found >= 0, payload, actual:{fecha:actual[layout.fecha], semana:actual[layout.semana], ot:actual[layout.ot], descripcion:actual[layout.descripcion], contacto:actual[layout.contacto], cliente:actual[layout.cliente], neto:actual[layout.neto], bruto:actual[layout.bruto], estado:actual[layout.status]}});
   } catch (error) {
