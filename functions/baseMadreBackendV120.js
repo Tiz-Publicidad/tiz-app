@@ -300,6 +300,8 @@ exports.sincronizarBaseMadreV120 = onRequest({region:"us-central1", invoker:"pub
     await db.runTransaction(async tx => {
       const current = (await tx.get(presupuestoRef)).data();
       if (!current || !approved(current.estado || current.status || current.estadoRevision) ||
+          otBase(current.nro || current.nroPresupuesto || current.cotizacionBase) !== requestedOt ||
+          norm(current.cliente) !== norm(p.cliente) ||
           current.baseMadrePrecioPendiente !== p.baseMadrePrecioPendiente || totalBudget(current) !== totalBudget(p)) {
         throw Object.assign(new Error("El presupuesto cambió durante la sincronización; se reintentará el precio vigente"), {status:409});
       }

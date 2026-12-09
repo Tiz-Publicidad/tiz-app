@@ -48,10 +48,16 @@ function fixture({occupied = false, existing = false, billing = false, weekFormu
   const budget={id:'p1',nro:'4755',estado:'Aprobado',cliente:'Cliente de prueba',desc:'Trabajo de prueba',importe:58513.2};
   const docs = [budget];
   const obra={id:'o1',ot:'4755',cliente:'Cliente de prueba',comprobantesArca:[{numeroCompleto:'00009-00000001',fecha:'2026-09-29',neto:100,iva:21,total:121,fechaVencimientoPago:'2026-10-29'}],cobros:[{importe:50,retenciones:10,fecha:'2026-09-29'}]};
-  const firestore = {collection: name => ({
-    limit: () => ({get: async () => ({docs: (name==='presupuestos'?docs:billing?[obra]:[]).map(x=>({id:x.id,data:()=>x}))})}),
-    doc: () => ({set: async () => {},get:async()=>({exists:true,id:obra.id,data:()=>obra})}),
-  })};
+  const firestore = {
+    collection: name => ({
+      limit: () => ({get: async () => ({docs: (name==='presupuestos'?docs:billing?[obra]:[]).map(x=>({id:x.id,data:()=>x}))})}),
+      doc: id => {
+        const record=name==='presupuestos'?docs.find(doc=>doc.id===id):obra;
+        return {set:async()=>{},get:async()=>({exists:!!record,id:record?.id,data:()=>record})};
+      },
+    }),
+    runTransaction: async fn => fn({get:ref=>ref.get(),set:()=>{}}),
+  };
   const admin={auth:()=>({verifyIdToken:async()=>({email:'info@tizpublicidad.com'})}),firestore:()=>firestore};
   const exports={};
   const context={exports,require:name=>name==='./baseMadreLayoutV1'?require('../functions/baseMadreLayoutV1'):name==='firebase-admin'?admin:name==='googleapis'?{google:{auth:{GoogleAuth:class{}},sheets:()=>sheet}}:{onRequest:(_opts,fn)=>fn},console:{error(){}},Date,Intl};
