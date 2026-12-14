@@ -29,7 +29,10 @@ async function approve(db,body,user,at=new Date().toISOString()){
   const memory=memoryRef?await tx.get(memoryRef):null;
   const reviewed=rows.filter(r=>r.revisado&&baseline.items.some(i=>i.articuloId===r.articuloId&&i.codigo)).map(r=>({articuloId:r.articuloId}));
   const data=Object.fromEntries(FIELDS.filter(k=>input[k]!==undefined).map(k=>[k,input[k]]));
-  Object.assign(data,{insumosVentas:rows,insumosVentasAprobados:baseline,fechaAprobacion:C.text(old?.fechaAprobacion)||baseline.aprobadoEn});
+  Object.assign(data,{insumosVentas:rows,insumosVentasAprobados:baseline,fechaAprobacion:C.text(old?.fechaAprobacion)||baseline.aprobadoEn,baseMadrePrecioPendiente:at});
+  if(old?.baseMadreRow && !old.baseMadreClienteSincronizado && C.text(old.cliente)){
+   data.baseMadreClienteSincronizado=C.text(old.cliente);
+  }
   if(!old)data._ts=new Date(at);
   if(memoryRef&&reviewed.length)tx.set(memoryRef,{version:1,contexto:context.key,ejemplos:[{insumos:reviewed,fecha:at},...(memory.exists?memory.data().ejemplos||[]:[])].slice(0,8),actualizadoEn:at});
   if(!check.exists)tx.set(audit,{presupuestoId:id,insumos:rows,resumen:baseline});

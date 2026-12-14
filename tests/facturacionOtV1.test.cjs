@@ -25,11 +25,17 @@ test('listas vacías o filas sin descripción no ocultan las fuentes disponibles
  assert.equal(payload({infoPresupuesto:{items:[{descripcion:'Detalle técnico',cantidad:1}]}}).materiales[0].articulo,'Detalle técnico');
  assert.equal(payload({desc:'Título de la obra'},{observaciones:'Aclaración sin artículo'}).materiales.length,0);
 });
-test('la sincronización automática envía los artículos recuperados en vez de reponer la lista anterior vacía',async()=>{
- const events=[],updates=[],o={id:'w4813',ot:'4813',estado:'Aprobado',presupuestoId:'q4813',gestionSectores:{produccion:{materiales:[],observaciones:'Cuidar la terminación',checks:{plano:true}}}},window={TIZOtLogisticaV1:require('../functions/otLogisticaCoreV1'),DB:{obras:[o],presupuestos:[{id:'q4813',items:[{desc:'Cartel',cant:1},{desc:'Colocacion',cant:1}]}]},updateDoc_:async(...args)=>updates.push(args)},ctx={window,approvedWorks:()=>[o],norm:s=>s.toLowerCase(),getGestion:o=>o.gestionSectores.produccion,pct:()=>20,autoSyncState:{running:false,attempted:new Set()},callWebhook:async p=>{events.push(p);return {sheetUrl:'https://docs.google.com/spreadsheets/d/existing',sheetId:'existing'}},console:{info(){},warn(){}},Date,Set};
+test('la sincronización automática recupera artículos y reintenta hojas existentes hasta confirmar las dos solapas',async()=>{
+ const events=[],updates=[],o={id:'w4813',ot:'4813',estado:'Aprobado',presupuestoId:'q4813',gestionSectores:{produccion:{materiales:[],observaciones:'Cuidar la terminación',checks:{plano:true}}}},window={TIZOtLogisticaV1:require('../functions/otLogisticaCoreV1'),DB:{obras:[o],presupuestos:[{id:'q4813',items:[{desc:'Cartel',cant:1},{desc:'Colocacion',cant:1}]}]},updateDoc_:async(...args)=>updates.push(args)},ctx={window,otNumber:Number,norm:s=>s.toLowerCase(),getGestion:o=>o.gestionSectores.produccion,pct:()=>20,autoSyncState:{running:false,retryAt:new Map()},syncProtectedMaterials:async()=>true,callWebhook:async p=>{events.push(p);return {sheetUrl:'https://docs.google.com/spreadsheets/d/existing',sheetId:'existing'}},console:{info(){},warn(){}},Date,Set};
  vm.runInNewContext(src.slice(src.indexOf('  function productionDataWithQuote('),src.indexOf('  function scheduleAutoSync('))+'\nglobalThis.sync=autoSyncProductionDocuments;',ctx);
- const linked=window.DB.presupuestos.splice(0);await ctx.sync();assert.equal(events.length,0);assert.equal(ctx.autoSyncState.attempted.has(o.id),false);window.DB.presupuestos.push(...linked);
- await ctx.sync();assert.equal(events.length,1);assert.equal(events[0].obra.data.materiales.length,2);assert.equal(events[0].obra.data.materiales[0].articulo,'Cartel');assert.match(events[0].obra.data.observaciones,/Cuidar/);assert.equal(updates.length,1);
+ const linked=window.DB.presupuestos.splice(0);await ctx.sync();assert.equal(events.length,0);ctx.autoSyncState.retryAt.clear();window.DB.presupuestos.push(...linked);
+ await ctx.sync();assert.equal(events.length,1);assert.equal(events[0].obra.data.materiales.length,2);assert.equal(events[0].obra.data.materiales[0].articulo,'Cartel');assert.match(events[0].obra.data.observaciones,/Cuidar/);assert.equal(updates.length,2);
+ o.produccionCotizacionPendiente='edición de un presupuesto';
+ ctx.syncProtectedMaterials=async()=>false;await ctx.sync();
+ assert.equal(events.length,2);assert.equal(o.produccionCotizacionSincronizada,undefined);
+ ctx.autoSyncState.retryAt.clear();ctx.syncProtectedMaterials=async()=>true;await ctx.sync();
+ assert.equal(events.length,3);assert.equal(o.produccionCotizacionSincronizada,o.produccionCotizacionPendiente);
+ await ctx.sync();assert.equal(events.length,3);
 });
 
 test('los antiguos renglones automáticos de Observaciones no duplican el artículo y las notas libres se conservan',()=>{

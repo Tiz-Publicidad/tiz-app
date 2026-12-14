@@ -13,7 +13,7 @@ test('rechaza obraId de otra OT',async()=>{const {writes,run}=setup({wrongOt:tru
 test('no escribe en la primera fila de una OT con anticipo y saldo',async()=>{const {writes,run}=setup({duplicate:true});await assert.rejects(run,/varias filas/);assert.equal(writes.length,0)});
 test('conserva el FC existente y la fórmula de semana; actualiza el cobro y fecha faltante',async()=>{const {writes,run}=setup({formula:true});const result=await run();assert.equal(result.updated,true);const changes=writes[0].requestBody.data;assert.equal(changes.some(c=>c.range.includes('!S3')||c.range.includes('!U3')||c.range.includes('!Y3')),false);assert.equal(changes.find(c=>c.range.includes('!Z3')).values[0][0],'Cobrado');assert.equal(changes.find(c=>c.range.includes('!T3')).values[0][0],'07/10/2026')});
 
-function approvalSetup({wrongOt=false, wrongAmount=false, changed=false}={}) {
+function approvalSetup({wrongOt=false, wrongAmount=false, changed=false, concurrent=null}={}) {
   const headers=['Fecha','F de Prod','Sem','OT/CT','Descripcion de la obra','Arquitecto','Cliente','Neto','Bruto',...Array(16).fill(''),'Status'];
   const row=['01/12/26','',49,'4779','Anterior','','Cliente',100,121,...Array(16).fill(''),'Entregado'];
   const approved={nro:wrongOt?'4780':'4779',revision:'1.1',estado:'Aprobado',fecha:'01/12/26',cliente:'Cliente',desc:'Actual',items:[{precio:12.345,cant:3}],baseMadrePrecioPendiente:'solicitud'};
@@ -24,7 +24,7 @@ function approvalSetup({wrongOt=false, wrongAmount=false, changed=false}={}) {
       assert.equal(name,'presupuestos');
       return {doc:id=>{assert.equal(id,doc.id);return {get:async()=>doc};},limit:()=>assert.fail('La aprobación debe leer el documento solicitado')};
     },
-    runTransaction:async fn=>fn({get:async()=>changed?{data:()=>({...approved,baseMadrePrecioPendiente:'posterior'})}:doc,set:(_ref,mark)=>marks.push(mark)}),
+    runTransaction:async fn=>fn({get:async()=>changed||concurrent?{data:()=>({...approved,...(changed?{baseMadrePrecioPendiente:'posterior'}:concurrent)})}:doc,set:(_ref,mark)=>marks.push(mark)}),
   };
   const sheets={spreadsheets:{values:{
     get:async ({range,valueRenderOption})=>({data:{values:range.endsWith('A2:AL2')?[headers]:range.endsWith('D3:D')?[['4779']]:[valueRenderOption==='UNFORMATTED_VALUE'&&wrongAmount?Object.assign([...row],{7:100}):row]}}),
@@ -71,4 +71,10 @@ test('conserva el reintento si se guardó otro precio durante la sincronización
   const {run,marks}=approvalSetup({changed:true});
   assert.equal((await run()).code,409);
   assert.equal(marks.length,0);
+});
+test('vuelve a encolar si una edición de la descripción se confirmó antes que una escritura anterior',async()=>{
+  const {run,marks}=approvalSetup({concurrent:{desc:'Versión más reciente',baseMadrePrecioPendiente:null}});
+  assert.equal((await run()).code,409);
+  assert.equal(marks.length,1);
+  assert.match(marks[0].baseMadrePrecioPendiente,/^\d{4}-\d{2}-\d{2}T/);
 });
