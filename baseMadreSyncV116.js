@@ -244,6 +244,7 @@ async function syncBudget(p,{interactive=true,silent=false,token=''}={}){
 async function syncBudgetBackend(p,{silent=false,exact=true}={}){
   if(!p||!approved(p.estado||p.status||p.estadoRevision))return{ok:false,skipped:true,reason:'no aprobado'};
   const ot=base(p.nro||p.nroPresupuesto||p.cotizacionBase);if(!ot)throw new Error('La OT no tiene número válido');
+  const pending=p.baseMadrePrecioPendiente;
   const {auth}=await authApi(),user=auth.currentUser;if(!user)throw new Error('Sesión de TIZ no iniciada');
   const idToken=await user.getIdToken();
   const response=await fetch(BACKEND_URL,{method:'POST',headers:{Authorization:'Bearer '+idToken,'Content-Type':'application/json'},body:JSON.stringify({ot,...(exact&&p.id?{presupuestoId:p.id}:{})})});
@@ -251,8 +252,10 @@ async function syncBudgetBackend(p,{silent=false,exact=true}={}){
   if(exact&&Number.isFinite(p.importe)&&Math.round(result.payload?.neto*100)!==Math.round(p.importe*100)){
     throw new Error('El importe sincronizado no coincide con el presupuesto aprobado');
   }
-  const mark={baseMadreSyncAt:new Date().toISOString(),baseMadreRow:result.row||null,baseMadreSpreadsheetId:SPREADSHEET_ID,baseMadreSyncVersion:'BACKEND-V120'};
-  Object.assign(p,mark,{baseMadrePrecioPendiente:null});if(!silent)window.showToast?.('OT '+ot+' sincronizada con TIZ 2026 Base de Datos ✓');return result;
+  const mark={baseMadreSyncAt:result.syncedAt||new Date().toISOString(),baseMadreRow:result.row||null,baseMadreSpreadsheetId:SPREADSHEET_ID,baseMadreSyncVersion:'BACKEND-V120'};
+  if(p.baseMadrePrecioPendiente===pending)Object.assign(p,mark,{baseMadrePrecioPendiente:null});
+  if(!silent)window.showToast?.('OT '+ot+' sincronizada con TIZ 2026 Base de Datos ✓');
+  return result;
 }
 async function syncBillingBackend(obraOrId,{silent=false}={}){
   const o=typeof obraOrId==='string'?(window.DB?.obras||[]).find(x=>x.id===obraOrId||base(x.ot)===base(obraOrId)):obraOrId;
@@ -287,11 +290,18 @@ async function syncPendingBilling(){
   try{await syncBillingBackend(pending,{silent:true});billingRetryAt.delete(pending.id)}catch(e){billingRetryAt.set(pending.id,Date.now()+300000);console.warn('[TIZ V121 monitor]',e)}finally{billingMonitorBusy=false}
 }
 setInterval(syncPendingBilling,5000);
+function savedAfterSync(p, linkedWorks){
+  const work=linkedWorks.get(p.obraId);
+  return !!work && (work.presupuestoId||work.cotizacionId)===p.id &&
+    !work.bajaObra?.activa && !work.archivado && norm(work.estado)!=='baja' && work.revisionOperativa!==false &&
+    Date.parse(p.promovidoEn)>Date.parse(p.baseMadreSyncAt);
+}
 async function repairPendingApproved(){
   if(repairMonitorBusy||window.__tizPresupuestoGuardando)return;
+  const works=new Map((window.DB?.obras||[]).map(work=>[work.id,work]));
   const p=(window.DB?.presupuestos||[])
     .filter(x=>approved(x?.estado||x?.status||x?.estadoRevision)&&
-      (x.baseMadrePrecioPendiente||(!x.baseMadreSyncAt&&!x.baseMadreRow))&&
+      (x.baseMadrePrecioPendiente||savedAfterSync(x,works)||(!x.baseMadreSyncAt&&!x.baseMadreRow))&&
       (approvalRetryAt.get(x.id)||0)<Date.now())
     .sort((a,b)=>T(b.baseMadrePrecioPendiente).localeCompare(T(a.baseMadrePrecioPendiente))||
       N(base(b.nro||b.cotizacionBase))-N(base(a.nro||a.cotizacionBase))||
@@ -299,7 +309,7 @@ async function repairPendingApproved(){
   if(!p)return;
   repairMonitorBusy=true;
   try{
-    await syncBudgetBackend(p,{silent:true,exact:!!p.baseMadrePrecioPendiente});
+    await syncBudgetBackend(p,{silent:true,exact:!!p.baseMadrePrecioPendiente||savedAfterSync(p,works)});
     approvalRetryAt.delete(p.id);
   }catch(e){
     approvalRetryAt.set(p.id,Date.now()+60000);

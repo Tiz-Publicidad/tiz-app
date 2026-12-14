@@ -3255,8 +3255,8 @@ window.generarPDF = async () => {
     emisorComercial,
     nro, cliente, desc: descGeneral, importe: total,
     fecha: hoy.toLocaleDateString('es-AR'), validez: validez.toLocaleDateString('es-AR'),
-    estado:'Pendiente', nota, cond, items, revision,
-    creadoPor: window.currentUser?.email || '', obraId: window.editingId.obra || '',
+    estado:documentoExistente?.estado==='Aprobado'?'Aprobado':'Pendiente', nota, cond, items, revision,
+    creadoPor: window.currentUser?.email || '', obraId: documentoExistente?.obraId || window.editingId.obra || '',
     nombreArchivo: nombreBase, cotizacionBase:String(nro).replace(/\D/g,''),
     revisionAnteriorId:window._cotizacionRevisionAnteriorId||'', esRevision:!!window._cotizacionRevisionAnteriorId,
     entregaLogistica, calculosAuxiliares, plazoEstimado, anticipoPct, diasPago, oc, observacionesComerciales,
@@ -3264,6 +3264,10 @@ window.generarPDF = async () => {
     vendedor:document.getElementById('pp-vendedor')?.value||'',moneda:document.getElementById('pp-moneda')?.value||'ARS'
   };
   Object.assign(registro,window.TIZInsumosCotizacionV1?.saveFields()||{});
+  if(registro.estado==='Aprobado'){
+    registro.fecha=documentoExistente.fecha || registro.fecha;
+    Object.assign(registro,window.TIZCanalVentaV1.selection(registro.tipoFacturaSolicitada));
+  }
   if(window.editingId.presupuesto && !window._cotizacionEsRevisionNueva){
     await updateDoc_('presupuestos',window.editingId.presupuesto,registro); ref={id:window.editingId.presupuesto};
   } else {
@@ -3271,6 +3275,21 @@ window.generarPDF = async () => {
     if(existe && !window._cotizacionEsRevisionNueva){ ref={id:existe.id}; await updateDoc_('presupuestos',existe.id,registro); }
     else { ref=await addDoc_('presupuestos',registro); window.editingId.presupuesto=ref?.id||null; }
     window._cotizacionEsRevisionNueva=false;
+  }
+
+  if(registro.estado==='Aprobado'){
+    try{
+      await window.ensureObraFromPresupuestoV358(ref.id,registro);
+    }catch(error){
+      console.error('[TIZ Producción] Falló la actualización de la obra al generar PDF',error);
+      showToast('Presupuesto guardado; no se pudo actualizar la obra de Producción');
+    }
+    try{
+      await window.sincronizarBaseMadreBackendV120({...registro,id:ref.id},{silent:true});
+    }catch(error){
+      console.error('[TIZ Base Madre] Falló la sincronización al generar PDF',error);
+      showToast('Presupuesto guardado; Base de Datos pendiente de sincronización');
+    }
   }
 
   // Crea/asegura carpeta de análisis con el nombre CT - Cliente - Descripción.
@@ -3795,7 +3814,7 @@ async function syncToSheets(data) {
 <script src="functions/canalVentaCoreV1.js?v=TIZ-CANAL2-20261119"></script>
 <script src="canalVentaUIV1.js?v=TIZ-CANAL2-20261119"></script>
 <script src="functions/otLogisticaCoreV1.js?v=TIZ-OT-DOMICILIOS-20261119"></script>
-<script src="operacionesV31.js?v=TIZ-OT-LOGISTICA-20261118"></script>
+<script src="operacionesV31.js?v=TIZ-OT-PRESUPUESTOS-20261214"></script>
 <script src="materialesProduccionV1.js?v=20261111-permisos-sector&admin-paulo=20261118"></script>
 <script src="cotizadorV32.js?v=TIZ-V35-12-ITEMS-TECNICOS-20260901&orden=20261030"></script>
 <script src="expedientesV33.js?v=TIZ-V54-NUMERO-BASE-20260904&vigencia-comercial=20261110"></script>
@@ -3808,7 +3827,7 @@ async function syncToSheets(data) {
 <script src="vincularCarpetasV38.js?v=TIZ-CT-CEROS-20260930"></script>
 <script src="driveFolderNameSyncV110.js?v=TIZ-DRIVE-FOLDER-NAME-SYNC-V1103-NO-AUTO-POPUP-20260923"></script>
 <script src="functions/baseMadreLayoutV1.js?v=TIZ-BASE-MADRE-FILA-VISIBLE-20261023"></script>
-<script src="baseMadreSyncV116.js?v=TIZ-BASE-MADRE-FILA-VISIBLE-20261023"></script>
+<script src="baseMadreSyncV116.js?v=TIZ-BASE-MADRE-REINTENTOS-20261214"></script>
 <!-- GitHub Pages compatibility checks retained while Cobranzas V2 replaces the legacy UI:
   cobranzasVistaUnificadaV98.js?v=TIZ-V99-BUSCADOR-FC0001-20260915
   cobranzasIndicadorEnvioV100.js?v=TIZ-V100-ESTADO-ENVIO-20260916

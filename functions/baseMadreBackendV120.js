@@ -56,6 +56,18 @@ function totalBudget(p) {
   }
   return num(p.importe || p.neto || p.total);
 }
+function budgetPayload(p, ot) {
+  const logistics = p.entregaLogistica || p.logistica || {};
+  const neto = Math.round((totalBudget(p) + Number.EPSILON) * 100) / 100;
+  return {
+    ot,
+    descripcion:text(p.desc || p.descripcion),
+    contacto:text(logistics.contacto || logistics.retira || p.contacto),
+    cliente:text(p.cliente),
+    neto,
+    bruto:Math.round(neto * (1 + (num(p.ivaPct || p.iva || 21) || 21) / 100) * 100) / 100,
+  };
+}
 function isoWeek(date = new Date()) {
   const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
   const day = d.getUTCDay() || 7;
@@ -257,20 +269,11 @@ exports.sincronizarBaseMadreV120 = onRequest({region:"us-central1", invoker:"pub
     }
     const p = await findBudget(db, requestedOt, text(req.body?.presupuestoId));
     if (!p) throw Object.assign(new Error(`No se encontró la OT aprobada ${requestedOt}`), {status:404});
-    const logistics = p.entregaLogistica || p.logistica || {};
-    const net = Math.round((totalBudget(p) + Number.EPSILON) * 100) / 100;
-    if (!text(p.cliente) || net <= 0) throw Object.assign(new Error("La OT no tiene cliente o importe válido"), {status:422});
-    const payload = {
-      ot:requestedOt,
-      descripcion:text(p.desc || p.descripcion),
-      contacto:text(logistics.contacto || logistics.retira || p.contacto),
-      cliente:text(p.cliente),
-      neto:net,
-      bruto:Math.round(net * (1 + (num(p.ivaPct || p.iva || 21) || 21) / 100) * 100) / 100,
-    };
+    const payload = budgetPayload(p, requestedOt);
+    if (!payload.cliente || payload.neto <= 0) throw Object.assign(new Error("La OT no tiene cliente o importe válido"), {status:422});
     const layout = await layoutCore.read(sheets, SPREADSHEET_ID, SHEET,layoutCore.approvalNames);
-  const otColumn = layoutCore.column(layout.ot);
-  const lookup = await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID, range:`'${SHEET}'!${otColumn}3:${otColumn}`});
+    const otColumn = layoutCore.column(layout.ot);
+    const lookup = await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID, range:`'${SHEET}'!${otColumn}3:${otColumn}`});
     const values = lookup.data.values || [];
     const matches = values.map((r,i)=>otBase(r?.[0])===requestedOt?i:-1).filter(i=>i>=0);
     if(matches.length>1)throw Object.assign(new Error("La OT tiene varias filas en Base Madre; revisar antes de sincronizar"),{status:409});
@@ -282,7 +285,13 @@ exports.sincronizarBaseMadreV120 = onRequest({region:"us-central1", invoker:"pub
     if (found < 0) rowNumber = await nextAvailableRow(sheets, rowNumber);
     else {
       const existing = await sheets.spreadsheets.values.get({spreadsheetId:SPREADSHEET_ID,range:`'${SHEET}'!A${rowNumber}:AL${rowNumber}`});
-      if(norm(existing.data.values?.[0]?.[layout.cliente])!==norm(payload.cliente))throw Object.assign(new Error('El cliente de Base Madre no coincide con la OT'),{status:409});
+      const cells = existing.data.values?.[0] || [];
+      const sheetClient = norm(cells[layout.cliente]);
+      const knownClient = Number(p.baseMadreRow) === rowNumber && text(p.baseMadreClienteSincronizado);
+      if (otBase(cells[layout.ot]) !== requestedOt ||
+          (sheetClient !== norm(payload.cliente) && (!knownClient || sheetClient !== norm(knownClient)))) {
+        throw Object.assign(new Error("La fila de Base Madre no coincide con la OT y su cliente"), {status:409});
+      }
     }
     const data=layoutCore.approvalData(SHEET,rowNumber,payload,date,week,layout);
     if(found<0)data.push({range:`'${SHEET}'!${layoutCore.column(layout.status)}${rowNumber}`,values:[["Pendiente"]]});
@@ -295,20 +304,29 @@ exports.sincronizarBaseMadreV120 = onRequest({region:"us-central1", invoker:"pub
     if (!amountMatches(layout.neto, payload.neto) || !amountMatches(layout.bruto, payload.bruto)) {
       throw new Error("El neto o bruto de TIZ 2026 no coincide con el presupuesto aprobado");
     }
+    if (text(actual[layout.descripcion]) !== payload.descripcion || text(actual[layout.contacto]) !== payload.contacto) {
+      throw new Error("La descripción o el contacto de TIZ 2026 no coincide con el presupuesto aprobado");
+    }
     const mark = {baseMadreSyncAt:new Date().toISOString(), baseMadreRow:rowNumber, baseMadreSpreadsheetId:SPREADSHEET_ID, baseMadreSyncVersion:"BACKEND-V120", baseMadreSyncBy:email};
     const presupuestoRef = db.collection("presupuestos").doc(p.id);
-    await db.runTransaction(async tx => {
+    const saved = await db.runTransaction(async tx => {
       const current = (await tx.get(presupuestoRef)).data();
       if (!current || !approved(current.estado || current.status || current.estadoRevision) ||
-          otBase(current.nro || current.nroPresupuesto || current.cotizacionBase) !== requestedOt ||
-          norm(current.cliente) !== norm(p.cliente) ||
-          current.baseMadrePrecioPendiente !== p.baseMadrePrecioPendiente || totalBudget(current) !== totalBudget(p)) {
-        throw Object.assign(new Error("El presupuesto cambió durante la sincronización; se reintentará el precio vigente"), {status:409});
+          otBase(current.nro || current.nroPresupuesto || current.cotizacionBase) !== requestedOt) return false;
+      if (current.baseMadrePrecioPendiente !== p.baseMadrePrecioPendiente ||
+          JSON.stringify(budgetPayload(current, requestedOt)) !== JSON.stringify(payload)) {
+        // Another request may have cleared the new revision before this stale write finished.
+        if (!current.baseMadrePrecioPendiente) {
+          tx.set(presupuestoRef, {baseMadrePrecioPendiente:new Date().toISOString()}, {merge:true});
+        }
+        return false;
       }
-      tx.set(presupuestoRef, {...mark, baseMadrePrecioPendiente:null}, {merge:true});
+      tx.set(presupuestoRef, {...mark, baseMadrePrecioPendiente:null,baseMadreClienteSincronizado:payload.cliente}, {merge:true});
+      return true;
     });
+    if (!saved) throw Object.assign(new Error("El presupuesto cambió durante la sincronización; se reintentará la versión vigente"), {status:409});
     if (p.obraId) await db.collection("obras").doc(p.obraId).set(mark, {merge:true});
-    return res.json({ok:true, row:rowNumber, updated:found >= 0, payload, actual:{fecha:actual[layout.fecha], semana:actual[layout.semana], ot:actual[layout.ot], descripcion:actual[layout.descripcion], contacto:actual[layout.contacto], cliente:actual[layout.cliente], neto:actual[layout.neto], bruto:actual[layout.bruto], estado:actual[layout.status]}});
+    return res.json({ok:true, row:rowNumber, updated:found >= 0, syncedAt:mark.baseMadreSyncAt, payload, actual:{fecha:actual[layout.fecha], semana:actual[layout.semana], ot:actual[layout.ot], descripcion:actual[layout.descripcion], contacto:actual[layout.contacto], cliente:actual[layout.cliente], neto:actual[layout.neto], bruto:actual[layout.bruto], estado:actual[layout.status]}});
   } catch (error) {
     console.error("Base Madre V120", error);
     return res.status(error.status || 502).json({ok:false, error:error.message || "No se pudo sincronizar la Base Madre"});

@@ -259,8 +259,12 @@ test('cambiar materiales aprobados requiere una revisión y conserva el costo or
 test('la aprobación guarda fecha del servidor y los reintentos conservan la primera aprobación',async()=>{
  const f=dbFixture(),input=body(),first=await API.approve(f.db,input,sales,'2026-11-07T01:30:00Z');
  assert.equal(first.fechaAprobacion,'2026-11-07T01:30:00Z');assert.equal(f.docs.get('presupuestos/p').fechaAprobacion,first.fechaAprobacion);
+ assert.equal(f.docs.get('presupuestos/p').baseMadrePrecioPendiente,'2026-11-07T01:30:00Z');
  input.insumosAnteriores=first.insumosVentas;input.cotizacion.fechaAprobacion='2000-01-01';
+ input.cotizacion.desc='Descripción actualizada';
+ input.cotizacion.baseMadrePrecioPendiente=null;
  const retry=await API.approve(f.db,input,sales,'2026-11-10T15:00:00Z');assert.equal(retry.fechaAprobacion,first.fechaAprobacion);
+ assert.equal(f.docs.get('presupuestos/p').baseMadrePrecioPendiente,'2026-11-10T15:00:00Z');
 });
 test('sin precio aprueba normalmente y registra el costo pendiente sin fingir cero',async()=>{
  const f=dbFixture(),input=body();f.docs.delete('compras/compra');const result=await API.approve(f.db,input,sales,'2026-11-06T15:00:00Z'),s=result.insumosVentasAprobados;

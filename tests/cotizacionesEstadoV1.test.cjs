@@ -36,6 +36,38 @@ test('una cotización nueva limpia el aprobado anterior y no programa reinicios 
 test('elegir Aprobado explícitamente sigue creando la obra y sincronizando Base Madre',async()=>{
  const f=fixture(),p={...f.approved,id:'pending',nro:'4801',estado:'Enviado'};f.window.DB.presupuestos.push(p);f.window.abrirRevisionCotizacionV354('pending');f.field('pp-estado').value='Aprobado';await f.window.guardarPresupuestoCompleto();assert.equal(p.estado,'Aprobado');assert.equal(f.window.DB.obras.length,1);assert.equal(f.window.DB.obras[0].ot,'4801');assert.equal(f.syncs.length,1);
 });
+test('generar PDF sincroniza una revisión aprobada y deja una revisión nueva como pendiente',async()=>{
+ for(const newRevision of [false,true]){
+  const f=fixture();
+  f.window.abrirRevisionCotizacionV354('approved',newRevision);
+  f.field('pp-desc').value='Descripción corregida';
+  Object.assign(f.context,{updateDoc_:f.window.updateDoc_,addDoc_:f.window.addDoc_,round2Presupuesto:n=>n});
+  const start=html.indexOf('window.generarPDF =');
+  const end=html.indexOf('  // Crea/asegura carpeta de análisis',start);
+  vm.runInNewContext(html.slice(start,end)+'};',f.context);
+  await f.window.generarPDF();
+  assert.equal(f.writes[0].data.estado,newRevision?'Pendiente':'Aprobado');
+  assert.equal(f.syncs.length,newRevision?0:1);
+  if(!newRevision){
+   assert.equal(f.syncs[0].id,'approved');
+   assert.equal(f.syncs[0].desc,'Descripción corregida');
+  }else assert.equal(f.approved.desc,'Cartel A');
+ }
+});
+test('reeditar un presupuesto reemplaza materiales cotizados y preserva los editados por Producción',async()=>{
+ for(const manual of [false,true]){
+  const f=fixture(),prior=[{articulo:'Original',cantidad:1,unidad:'UNID'}];
+  const materiales=manual?[{articulo:'Alternativo de Producción',cantidad:2}]:prior;
+  const o={id:'obra',ot:'4800',presupuestoId:'approved',gestionSectores:{produccion:{materiales,materialesCotizados:prior}}};
+  f.window.DB.obras.push(o);
+  f.window.abrirRevisionCotizacionV354('approved');
+  f.window.ppItems=[{desc:'Cotización editada',precio:100,cant:3}];
+  await f.window.guardarPresupuestoCompleto();
+  assert.equal(o.gestionSectores.produccion.materiales[0].articulo,manual?'Alternativo de Producción':'Cotización editada');
+  assert.equal(o.gestionSectores.produccion.materialesCotizados[0].articulo,'Cotización editada');
+  assert.match(o.produccionCotizacionPendiente,/^\d{4}-\d{2}-\d{2}T/);
+ }
+});
 test('Estado comercial tiene sólo Borrador, Enviado, Aprobado y Baja; Obras mantiene sus estados',()=>{
  const f=fixture();f.window.abrirRevisionCotizacionV354('approved');assert.equal(f.field('pp-estado').value,'Aprobado');const select=sector.match(/<select id="pp-estado">([\s\S]*?)<\/select>/)[1];assert.deepEqual([...select.matchAll(/<option[^>]*>([^<]+)<\/option>/g)].map(m=>m[1]),['Borrador','Enviado','Aprobado','Baja']);const C=require('../functions/obrasSeguimientoCoreV2');assert.deepEqual(C.EDITABLE_STATES,['Pendiente','Producida','Entregado','Cobrado pendiente','Cobrado']);
 });

@@ -306,18 +306,15 @@
   }
 
   async function syncProtectedMaterials(o){
-    if(!window.TIZMaterialesProduccionV1)return;
-    try{await window.TIZMaterialesProduccionV1.sync(o);}catch(err){console.warn('[Materiales por sector] La hoja principal se conserva; segunda solapa pendiente:',err.message);}
+    if(!window.TIZMaterialesProduccionV1)return true;
+    try{
+      const result=await window.TIZMaterialesProduccionV1.sync(o);
+      return !result?.ventasPendientes;
+    }catch(err){
+      console.warn('[Materiales por sector] La hoja principal se conserva; segunda solapa pendiente:',err.message);
+      return false;
+    }
   }
-  window.syncProductionOtDocumentV315=async function(o){
-    if(!o?.id&&!o?.firestoreId)throw new Error('Falta identificar la OT');
-    const old=getGestion(o,'Producción'), data={...productionDataWithQuote(o,old),estadoInterno:old.estadoInterno||'Pendiente',checks:old.checks||{},porcentaje:pct('Producción',old),actualizadoPor:old.actualizadoPor||'Sincronización automática',actualizadoEn:new Date().toISOString()};
-    const result=await callWebhook({action:'syncSectorDocument',obra:{firestoreId:o.id||o.firestoreId,ot:o.ot,cliente:o.cliente,desc:o.desc,estado:o.estado,driveFolderId:o.driveFolderId||'',driveFolderUrl:o.driveFolderUrl||'',sector:'Producción',data:{...productionSheetPayload(data),entregaLogistica:o.entregaLogistica||{},infoPresupuesto:o.infoPresupuesto||{}}}});
-    data.sheetUrl=result.sheetUrl||data.sheetUrl||'';data.sheetId=result.sheetId||data.sheetId||'';data.cotizacionTecnicaSincronizada=data.materiales.length>0;
-    const patch={gestionSectores:{...(o.gestionSectores||{}),produccion:data}};
-    if(result.driveFolderUrl){patch.driveFolderUrl=result.driveFolderUrl;patch.driveFolderId=result.driveFolderId||result.folderId||'';}
-    await window.updateDoc_('obras',o.id||o.firestoreId,patch);Object.assign(o,patch);await syncProtectedMaterials(o);return result;
-  };
 
   window.saveSectorFichaV31 = async () => {
     const {root,o,sector,key,data:old}=current();if(!o)return;
@@ -343,7 +340,7 @@
     }
   };
 
-  const autoSyncState = { running:false, attempted:new Set(), timer:null };
+  const autoSyncState = { running:false, retryAt:new Map(), timer:null };
 
   function productionDataWithQuote(o,old={}) {
     const presupuesto=o.presupuestoActual||(window.DB?.presupuestos||[]).find(p=>p.id&&(p.id===o.presupuestoId||p.id===o.cotizacionId));
@@ -374,6 +371,7 @@
       return {articulo:String(item?.articulo||item?.descripcion||item?.desc||'').trim(),cantidad:Number.isFinite(quantity)?quantity:'',unidad:String(item?.unidad||'').trim(),observaciones:String(item?.observaciones||item?.detalle||'').trim()};
     }).filter(item=>item.articulo);
   }
+  window.normalizarMaterialesProduccionV31=normalizeProductionMaterials;
 
   function productionSheetPayload(data={}) {
     return {
@@ -397,49 +395,54 @@
     };
   }
 
+  window.syncProductionOtDocumentV315=async function(o, {automatic=false}={}){
+    const id=o?.id||o?.firestoreId;
+    if(!id)throw new Error('Falta identificar la OT');
+    const pending=o.produccionCotizacionPendiente;
+    const old=getGestion(o,'Producción');
+    const data={...productionDataWithQuote(o,old),estadoInterno:old.estadoInterno||'Pendiente',checks:old.checks||{},porcentaje:pct('Producción',old),actualizadoPor:old.actualizadoPor||'Sincronización automática',actualizadoEn:new Date().toISOString()};
+    if(automatic&&!data.materiales.length&&!old.sheetUrl)return null;
+    const result=await callWebhook({action:'syncSectorDocument',obra:{firestoreId:id,ot:o.ot,cliente:o.cliente,desc:o.desc,estado:o.estado,driveFolderId:o.driveFolderId||'',driveFolderUrl:o.driveFolderUrl||'',sector:'Producción',data:{...productionSheetPayload(data),entregaLogistica:data.entregaLogistica,infoPresupuesto:o.infoPresupuesto||{}}}});
+    data.sheetUrl=result.sheetUrl||old.sheetUrl||'';
+    data.sheetId=result.sheetId||old.sheetId||'';
+    if(!data.sheetUrl)throw new Error('Drive no confirmó la hoja de Producción');
+    const details={sheetUrl:data.sheetUrl,sheetId:data.sheetId,cotizacionTecnicaSincronizada:data.materiales.length>0};
+    const patch=Object.fromEntries(Object.entries(details).map(([key,value])=>['gestionSectores.produccion.'+key,value]));
+    if(result.driveFolderUrl){patch.driveFolderUrl=result.driveFolderUrl;patch.driveFolderId=result.driveFolderId||result.folderId||'';}
+    await window.updateDoc_('obras',id,patch);
+    Object.assign(old,details);
+    if(result.driveFolderUrl)Object.assign(o,{driveFolderUrl:patch.driveFolderUrl,driveFolderId:patch.driveFolderId});
+    if(!(await syncProtectedMaterials({...o,id})))throw new Error('La solapa MATERIALES OT sigue pendiente de sincronización');
+    const confirmed={'gestionSectores.produccion.actualizadoEn':data.actualizadoEn};
+    if(pending)confirmed.produccionCotizacionSincronizada=pending;
+    await window.updateDoc_('obras',id,confirmed);
+    old.actualizadoEn=data.actualizadoEn;
+    if(pending)o.produccionCotizacionSincronizada=pending;
+    return result;
+  };
+
   async function autoSyncProductionDocuments() {
-    if (autoSyncState.running || !window.DB?.obras?.length || typeof window.updateDoc_ !== 'function') return;
-    const candidates = approvedWorks()
-      .filter(o => ['aprobado','en producción'].includes(norm(o.estado)))
-      .filter(o => !getGestion(o,'Producción').sheetUrl || !getGestion(o,'Producción').cotizacionTecnicaSincronizada)
-      .filter(o => !autoSyncState.attempted.has(o.id))
-      .slice(0,1);
-    if (!candidates.length) return;
+    if (autoSyncState.running || window.__tizPresupuestoGuardando || !window.DB?.obras?.length || typeof window.updateDoc_ !== 'function') return;
+    const quotes=new Map((window.DB?.presupuestos||[]).map(p=>[p.id,p]));
+    const candidates=[...window.DB.obras].sort((a,b)=>otNumber(b.ot)-otNumber(a.ot)).filter(o=>{
+      const status=norm(o.estado);
+      if(o.archivado||o.revisionOperativa===false||o.bajaObra?.activa||['baja','cancelado','cancelada'].includes(status)||(autoSyncState.retryAt.get(o.id)||0)>Date.now())return false;
+      const old=getGestion(o,'Producción'), quote=quotes.get(o.presupuestoId||o.cotizacionId);
+      return (o.produccionCotizacionPendiente&&o.produccionCotizacionPendiente!==o.produccionCotizacionSincronizada)||
+        (old.sheetUrl&&Date.parse(quote?.promovidoEn)>Date.parse(old.actualizadoEn))||
+        (['aprobado','en produccion'].includes(status)&&(!old.sheetUrl||!old.cotizacionTecnicaSincronizada));
+    });
+    const o=candidates.find(w=>w.produccionCotizacionPendiente!==w.produccionCotizacionSincronizada)||candidates[0];
+    if (!o) return;
 
     autoSyncState.running = true;
     try {
-      for (const o of candidates) {
-        autoSyncState.attempted.add(o.id);
-        const old = getGestion(o,'Producción');
-        const data = {
-          ...productionDataWithQuote(o,old),
-          estadoInterno: old.estadoInterno || 'Pendiente',
-          checks: old.checks || {},          porcentaje: pct('Producción', old),
-          actualizadoPor: old.actualizadoPor || 'Sincronización automática',
-          actualizadoEn: new Date().toISOString()
-        };
-        if(!data.materiales.length){autoSyncState.attempted.delete(o.id);continue;}
-        try {
-          const result = await callWebhook({action:'syncSectorDocument',obra:{
-            firestoreId:o.id, ot:o.ot, cliente:o.cliente, desc:o.desc, estado:o.estado,
-            driveFolderId:o.driveFolderId||'', driveFolderUrl:o.driveFolderUrl||'',
-            sector:'Producción', data:productionSheetPayload(data)
-          }});
-          data.sheetUrl=result.sheetUrl||''; data.sheetId=result.sheetId||'';
-          delete data.pdfUrl; delete data.pdfId;
-          data.cotizacionTecnicaSincronizada=data.materiales.length>0;
-          const gestionSectores={...(o.gestionSectores||{}),produccion:data};
-          const patch={gestionSectores};
-          if(result.driveFolderUrl){patch.driveFolderUrl=result.driveFolderUrl;patch.driveFolderId=result.driveFolderId||result.folderId||'';}
-          await window.updateDoc_('obras',o.id,patch);
-          Object.assign(o,patch);
-          await syncProtectedMaterials(o);
-          console.info('[V31.1] Producción sincronizada automáticamente',o.ot);
-        } catch(err) {
-          autoSyncState.attempted.delete(o.id);
-          console.warn('[V31.1] No se pudo sincronizar automáticamente OT '+(o.ot||''),err);
-        }
-      }
+      const result=await window.syncProductionOtDocumentV315(o,{automatic:true});
+      if(result)autoSyncState.retryAt.delete(o.id);
+      else autoSyncState.retryAt.set(o.id,Date.now()+60000);
+    } catch(err) {
+      autoSyncState.retryAt.set(o.id,Date.now()+120000);
+      console.warn('[TIZ Producción] No se pudo sincronizar automáticamente OT '+(o.ot||''),err);
     } finally {
       autoSyncState.running=false;
       if(window.currentPage==='produccion') renderSector('Producción');
