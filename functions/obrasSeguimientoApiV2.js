@@ -47,7 +47,7 @@ const dateFail=(message,status=409)=>Object.assign(Error(message),{status});
 const validId=id=>typeof id==='string'&&/^[\w-]{1,150}$/.test(id);
 const stateField=kind=>'fechasRealesPlanillaV1.'+kind;
 const readJob=(work,kind)=>work?.fechasRealesPlanillaV1?.[kind];
-const statusDateKind=estado=>estado==='Producida'?'produccion':estado==='Entregado'?'entrega':'';
+const statusDateKind=estado=>estado==='Producida'?'produccion':['Entregado','Cobrado'].includes(estado)?'entrega':'';
 
 function requestsFor(values,job,sheetId){
  const fields=L.layout(values[0]||[],{
@@ -72,7 +72,7 @@ function requestsFor(values,job,sheetId){
   const write=(column,cell,fields)=>({updateCells:{start:{sheetId,rowIndex:row-1,columnIndex:column},rows:[{values:[cell]}],fields}});
   requests.push(write(dateColumn,{userEnteredValue:{numberValue:serial},userEnteredFormat:{numberFormat:{type:'DATE',pattern:'dd/mm/yyyy'}},dataValidation:{condition:{type:'DATE_IS_VALID'},strict:true}},'userEnteredValue,userEnteredFormat.numberFormat,dataValidation'));
   requests.push(write(weekColumn,{userEnteredValue:{formulaValue:weekFormula},userEnteredFormat:{numberFormat:{type:'NUMBER',pattern:'0'}}},'userEnteredValue,userEnteredFormat.numberFormat'));
-  if(!prod&&['','Pendiente','Entregado'].includes(C.T(cells[fields.status]))){
+  if(!prod&&job.estado!=='Cobrado'&&['','Pendiente','Entregado'].includes(C.T(cells[fields.status]))){
    requests.push(write(fields.status,{userEnteredValue:{stringValue:'Entregado'}},'userEnteredValue'));
   }
  }
@@ -92,7 +92,7 @@ async function saveStatusDate(db,body,email,at=new Date().toISOString()){
   if(groups.length!==1||g.ids.length!==ids.length||works.some(w=>w.estado!==anteriores?.[w.id]))throw dateFail('Otra persona actualizó la obra. Actualizá el listado.');
   const owner=works.find(w=>w.id===g.id);
   if(Number(readJob(owner,kind)?.lockUntil)>Date.now())throw dateFail('La fecha anterior se está guardando en TIZ 2026. Reintentá en unos segundos.');
-  const job={id:jobId,kind,fecha,pending:true,group:{id:g.id,ot:g.ot,desc:g.desc,cliente:g.cliente,members:g.members.map(w=>({desc:C.T(w.desc||w.descripcion),clienteId:C.T(w.clienteId)}))}};
+  const job={id:jobId,kind,estado,fecha,pending:true,group:{id:g.id,ot:g.ot,desc:g.desc,cliente:g.cliente,members:g.members.map(w=>({desc:C.T(w.desc||w.descripcion),clienteId:C.T(w.clienteId)}))}};
   const patches=works.map((w,i)=>{
    const patch=C.statusPatch(w,estado,{email},at);
    patch.estadoGestionV1.fechaReal=fecha;

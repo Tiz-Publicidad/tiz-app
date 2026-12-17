@@ -52,6 +52,20 @@ test('sin fecha o con fecha futura no se escribe el estado; la fecha elegida com
  assert.equal(Stats.build([{id:'obra',estado:f.work.estado,members:[f.work]}],[],2026,'2026-11-30').weekly.find(x=>x.key==='2026-W48').entregas.importe,100);
 });
 
+test('pasar de Pendiente a Cobrado requiere fecha real, suma una entrega y sincroniza sin marcar Entregado en la planilla',async()=>{
+ const f=fixture(),body={ids:['obra'],estado:'Cobrado',anteriores:{obra:'Pendiente'}};
+ await assert.rejects(()=>save(f.db,body,email,at),{status:400});
+ assert.equal(f.work.estado,'Pendiente');
+ await save(f.db,{...body,fechaReal:'2026-11-25'},email,at);
+ assert.equal(f.work.estado,'Cobrado');
+ assert.equal(f.work.fechaEntregaReal,'2026-11-25');
+ assert.equal(f.work.estadoGestionV1.fechaReal,'2026-11-25');
+ const stats=Stats.build([{id:'obra',estado:f.work.estado,members:[f.work]}],[],2026,'2026-11-30');
+ assert.equal(stats.weekly.find(x=>x.key==='2026-W48').entregas.importe,100);
+ const {requests}=requestsFor([headers,row()],f.work.fechasRealesPlanillaV1.entrega,12);
+ assert.deepEqual(requests.map(r=>r.updateCells.start.columnIndex),[24,23]);
+});
+
 test('si falla Google Sheets, la fecha queda pendiente y el reintento la confirma una sola vez',async()=>{
  const f=fixture();let attempts=0;
  const sheets={spreadsheets:{values:{get:async()=>({data:{values:[headers,row()]}})},batchUpdate:async()=>{if(++attempts===1)throw Error('Temporal');}}};

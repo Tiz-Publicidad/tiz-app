@@ -30,7 +30,7 @@ const workAlerts=g=>g.estado==='Cobrado'&&!g.seguimiento.planificadoPorCalidad&&
 const date=v=>{const d=C.iso(v);return d?d.slice(8,10)+'/'+d.slice(5,7)+'/'+d.slice(0,4):'—';};
 const badge=s=>'<span class="o2-badge '+(s==='Cobrado'?'o2-paid':s==='Entregado'?'o2-delivered':'')+'">'+E(s)+'</span>';
 const statusSaving=new Set();
-const statusDateKind=estado=>estado==='Producida'?'produccion':estado==='Entregado'?'entrega':'';
+const statusDateKind=estado=>estado==='Producida'?'produccion':['Entregado','Cobrado'].includes(estado)?'entrega':'';
 let statusRenderPending=false;
 const statusCell=g=>C.canStatus(user())&&g.estado!=='Baja'?'<select class="o2-badge o2-status" data-o2-status="'+E(g.id)+'" aria-label="Estado de CT/OT '+E(g.ot||g.id)+'" '+(statusSaving.has(g.id)?'disabled aria-busy="true"':'')+'>'+C.EDITABLE_STATES.map(s=>'<option value="'+E(s)+'" '+(s===g.estado?'selected':'')+'>'+E(s)+'</option>').join('')+'</select>':badge(g.estado);
 function mergeWorkPatch(w,patch){

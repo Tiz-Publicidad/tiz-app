@@ -42,11 +42,26 @@ test('guardado confirma en la consulta y base local, invalida una lectura anteri
 test('cancelar la fecha real no cambia el estado ni llama al servidor',async()=>{
  const f=uiFixture();f.picker.action='cancelar';let calls=0;
  f.window.obrasFechaEstadoApiV1=async()=>{calls++;};
- await f.ctx.save(f.select('Producida'));
+ for(const estado of ['Producida','Cobrado']){
+  const select=f.select(estado);
+  await f.ctx.save(select);
+  assert.equal(select.value,'Pendiente');
+ }
  assert.equal(calls,0);assert.equal(f.window.DB.obras[0].estado,'Pendiente');
 });
+test('al elegir Cobrado se abre la fecha de entrega y se envían juntos el estado y la fecha',async()=>{
+ const f=uiFixture();
+ f.window.obrasFechaEstadoApiV1=async body=>{
+  assert.equal(body.estado,'Cobrado');
+  assert.equal(body.fechaReal,f.picker.value);
+  return {patches:[{id:'a',patch:{estado:'Cobrado',fechaEntregaReal:body.fechaReal}}]};
+ };
+ await f.ctx.save(f.select('Cobrado'));
+ assert.equal(f.window.DB.obras[0].estado,'Cobrado');
+ assert.equal(f.window.DB.obras[0].fechaEntregaReal,f.picker.value);
+});
 test('fallo conserva estado anterior y muestra error; una respuesta de otra sesión no modifica la nueva',async()=>{
- const f=uiFixture();f.window.cambiarEstadoObraV1=async()=>{throw Error('Sin conexión');};await f.ctx.save(f.select('Cobrado'));assert.equal(f.consulta.works[0].estado,'Pendiente');assert.equal(f.window.DB.obras[0].estado,'Pendiente');assert.equal(f.S.error,'Sin conexión');let done;f.window.cambiarEstadoObraV1=()=>new Promise(r=>done=r);const saving=f.ctx.save(f.select('Cobrado'));f.window.currentUser={email:'otro'};done([{id:'a',patch:{estado:'Cobrado'}}]);await saving;assert.equal(f.consulta.works[0].estado,'Pendiente');
+ const f=uiFixture();f.window.cambiarEstadoObraV1=async()=>{throw Error('Sin conexión');};await f.ctx.save(f.select('Cobrado pendiente'));assert.equal(f.consulta.works[0].estado,'Pendiente');assert.equal(f.window.DB.obras[0].estado,'Pendiente');assert.equal(f.S.error,'Sin conexión');let done;f.window.cambiarEstadoObraV1=()=>new Promise(r=>done=r);const saving=f.ctx.save(f.select('Cobrado pendiente'));f.window.currentUser={email:'otro'};done([{id:'a',patch:{estado:'Cobrado pendiente'}}]);await saving;assert.equal(f.consulta.works[0].estado,'Pendiente');
 });
 
 test('un refresh conserva el selector enfocado y pospone cambios de filas hasta terminar la interacción',()=>{
