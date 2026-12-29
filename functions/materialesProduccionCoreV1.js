@@ -6,7 +6,8 @@ const SALES_GOOGLE=['info@tizpublicidad.com'];
 const AUTOMATION=['github-arca-constancia@tiz---app.iam.gserviceaccount.com','tiz---app@appspot.gserviceaccount.com','52620104053-compute@developer.gserviceaccount.com'];
 const PRODUCTION=['pablo.aciar@tizpublicidad.com','julieta.aguirre@tizpublicidad.com','contrerasfedericogabriel365@gmail.com'];
 const STORE=['cristiantizpublicidad@gmail.com'];
-const READERS=[...SALES,...PRODUCTION,...STORE,'carolina.flores@tizpublicidad.com'];
+const COST_EDITORS=['carolina.flores@tizpublicidad.com'];
+const READERS=[...SALES,...PRODUCTION,...STORE,...COST_EDITORS];
 const HEADERS=['Código Ventas','Material presupuestado','Cantidad Ventas','Unidad Ventas','Precio unitario neto previsto','Costo total neto previsto','Código Producción','Material / detalle Producción','Cantidad prevista Producción','Unidad Producción','Detalle / motivo Producción','Código Pañol','Material entregado','Cantidad entregada','Unidad Pañol','CD / EX','Fecha entrega','Detalle / motivo Pañol','Cantidad Ventas','Previsto Producción','Entregado acumulado','Desvío vs Producción','Alerta','Clave Ventas','Clave Producción','Clave Pañol'];
 const text=v=>String(v??'').trim(),norm=v=>text(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 const fail=(m,status=409)=>Object.assign(Error(m),{status});
@@ -39,7 +40,7 @@ function formulas(row,locale='en_US'){
 }
 function protections(sheetId,existing=[]){
  const managed=existing.filter(p=>text(p.description).startsWith(KEY+':'));
- const specs=[{name:'estructura',range:{sheetId},unprotectedRanges:[range(sheetId,FIRST-1,LAST,0,18)],users:[]},{name:'ventas',range:range(sheetId,FIRST-1,LAST,0,6),users:SALES_GOOGLE},{name:'produccion',range:range(sheetId,FIRST-1,LAST,6,11),users:PRODUCTION},{name:'panol',range:range(sheetId,FIRST-1,LAST,11,18),users:STORE}];
+ const specs=[{name:'estructura',range:{sheetId},unprotectedRanges:[range(sheetId,FIRST-1,LAST,0,18)],users:[]},{name:'ventas',range:range(sheetId,FIRST-1,LAST,0,4),users:SALES_GOOGLE},{name:'costos',range:range(sheetId,FIRST-1,LAST,4,6),users:[...SALES_GOOGLE,...COST_EDITORS]},{name:'produccion',range:range(sheetId,FIRST-1,LAST,6,11),users:PRODUCTION},{name:'panol',range:range(sheetId,FIRST-1,LAST,11,18),users:STORE}];
  return specs.map(s=>{const old=managed.find(p=>p.description===KEY+':'+s.name),protectedRange={description:KEY+':'+s.name,range:s.range,warningOnly:false,editors:{users:[...s.users,...AUTOMATION],domainUsersCanEdit:false},...(s.unprotectedRanges?{unprotectedRanges:s.unprotectedRanges}:{})};return old?{updateProtectedRange:{protectedRange:{...protectedRange,protectedRangeId:old.protectedRangeId},fields:'description,range,warningOnly,editors,unprotectedRanges'}}:{addProtectedRange:{protectedRange}};});
 }
 function initialize(sheetId,work,rows,metadata,locale='en_US'){
@@ -60,4 +61,4 @@ function comparison(sheetId,locale='en_US'){return {updateCells:{range:range(she
 const UNIT_KEY='tiz_materiales_ot_unitario_v2';
 function migrate(sheetId){return [{createDeveloperMetadata:{developerMetadata:{metadataId:1711182026,metadataKey:UNIT_KEY,metadataValue:'2',visibility:'DOCUMENT',location:{sheetId}}}},{insertDimension:{range:{sheetId,dimension:'COLUMNS',startIndex:4,endIndex:5},inheritFromBefore:false}},{updateCells:{range:range(sheetId,3,4,0,26),rows:[{values:HEADERS.map(cell)}],fields:'userEnteredValue'}},{repeatCell:{range:range(sheetId,4,LAST,4,6),cell:{userEnteredFormat:{numberFormat:{type:'NUMBER',pattern:'#,##0.00'}}},fields:'userEnteredFormat.numberFormat'}},{updateDimensionProperties:{range:{sheetId,dimension:'COLUMNS',startIndex:4,endIndex:6},properties:{pixelSize:150},fields:'pixelSize'}}];}
 function updateSales(sheetId,rows,metadata){const padded=Array.from({length:LAST-FIRST+1},(_,i)=>rows[i]||Array(6).fill(''));return [values(sheetId,4,padded),{updateDeveloperMetadata:{dataFilters:[{developerMetadataLookup:{metadataKey:KEY,metadataLocation:{sheetId},locationMatchingStrategy:'EXACT_LOCATION'}}],developerMetadata:{metadataValue:JSON.stringify(metadata)},fields:'metadataValue'}}];}
-module.exports={TITLE,KEY,FIRST,LAST,SALES,SALES_GOOGLE,AUTOMATION,PRODUCTION,STORE,READERS,HEADERS,UNIT_KEY,text,norm,fail,sector,salesRows,hash,range,formulas,initialize,protections,updateSales,migrate,comparison};
+module.exports={TITLE,KEY,FIRST,LAST,SALES,SALES_GOOGLE,AUTOMATION,PRODUCTION,STORE,COST_EDITORS,READERS,HEADERS,UNIT_KEY,text,norm,fail,sector,salesRows,hash,range,formulas,initialize,protections,updateSales,migrate,comparison};
