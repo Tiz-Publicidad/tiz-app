@@ -11,10 +11,32 @@ async function access(id,body,email){
  if(body.driveAccessToken&&!C.SALES.includes(email))throw C.fail('Producción y Pañol no pueden administrar las protecciones.',403);
  return api;
 }
-async function ensureEditors(drive,id){
+async function ensureEditors(drive,id,emails=[...C.PRODUCTION,...C.STORE,...C.COST_EDITORS,...C.AUTOMATION]){
  const file=(await drive.files.get({fileId:id,supportsAllDrives:true,fields:'owners(emailAddress),capabilities(canShare),permissions(id,type,role,emailAddress,deleted)'})).data;
  if((file.owners||[]).some(o=>[...C.PRODUCTION,...C.STORE].includes(C.norm(o.emailAddress))))throw C.fail('Google no permite bloquear al propietario. Esta hoja debe pertenecer a Ventas o a la automatización para separar los permisos.',422);
- for(const email of [...C.PRODUCTION,...C.STORE,...C.AUTOMATION]){const p=(file.permissions||[]).find(p=>!p.deleted&&C.norm(p.emailAddress)===email);if(p&&['owner','organizer','fileOrganizer','writer'].includes(p.role))continue;if(p)await drive.permissions.update({fileId:id,permissionId:p.id,supportsAllDrives:true,requestBody:{role:'writer'}});else await drive.permissions.create({fileId:id,supportsAllDrives:true,sendNotificationEmail:false,requestBody:{type:'user',role:'writer',emailAddress:email}});}
+ for(const email of emails){const p=(file.permissions||[]).find(p=>!p.deleted&&C.norm(p.emailAddress)===email);if(p&&['owner','organizer','fileOrganizer','writer'].includes(p.role))continue;if(p)await drive.permissions.update({fileId:id,permissionId:p.id,supportsAllDrives:true,requestBody:{role:'writer'}});else await drive.permissions.create({fileId:id,supportsAllDrives:true,sendNotificationEmail:false,requestBody:{type:'user',role:'writer',emailAddress:email}});}
+}
+async function updateExistingCostAccess(work,{api}={}){
+ const id=sheetId({gestionSectores:{produccion:{sheetUrl:work.sheetUrl}}});
+ const {sheets,drive}=api||await access(id,{},C.SALES[0]);
+ const {data:meta}=await sheets.spreadsheets.get({spreadsheetId:id,fields:'properties(title),sheets(properties(sheetId,title),developerMetadata,protectedRanges)'});
+ const number=C.text(meta.properties?.title).match(/\bOT\s*0*(\d+)/i)?.[1];
+ if(!number||Number(number)!==Number(C.text(work.ot).match(/\d+/)?.[0]))throw C.fail('La hoja no corresponde a la OT.');
+ const tab=meta.sheets?.find(s=>s.properties.title===C.TITLE);
+ if(!tab)return false;
+ const entry=tab.developerMetadata?.find(d=>d.metadataKey===C.KEY);
+ if(!entry)throw C.fail('La solapa de materiales no está administrada por TIZ.');
+ const record=JSON.parse(entry.metadataValue);
+ if(record.obraId!==work.id)throw C.fail('La solapa está vinculada a otra obra.');
+ if((record.version||1)<2)throw C.fail('La solapa necesita la actualización de costos unitarios.');
+ const existing=tab.protectedRanges||[];
+ const requests=C.protections(tab.properties.sheetId,existing).filter(request=>{
+  const protection=(request.updateProtectedRange||request.addProtectedRange).protectedRange;
+  return [C.KEY+':ventas',C.KEY+':costos'].includes(protection.description);
+ });
+ await ensureEditors(drive,id,C.COST_EDITORS);
+ await sheets.spreadsheets.batchUpdate({spreadsheetId:id,requestBody:{requests}});
+ return true;
 }
 async function list(db){const [works,quotes]=await Promise.all([db.collection('obras').get(),V.quoteRows(db)]);return {ok:true,obras:works.docs.map(d=>({...d.data(),id:d.id})).filter(w=>V.visible(w,quotes)&&w.revisionVigente!==false&&w.revisionOperativa!==false&&!w.archivado&&!['baja','cancelado','cancelada'].includes(C.norm(w.estado))).map(w=>{let id='';try{id=sheetId(w);}catch{}return {id:w.id,ot:w.ot||w.nroCotizacion||'',cliente:w.cliente||'',descripcion:w.desc||w.descripcion||'',estado:w.estado||'',sheetUrl:id?'https://docs.google.com/spreadsheets/d/'+id+'/edit':'',materialesVersion:w.materialesProduccionSheet?.version||0};}).sort((a,b)=>Number(b.ot)-Number(a.ot))};}
 async function ensure(db,body,email,deps={}){
@@ -42,4 +64,4 @@ async function ensure(db,body,email,deps={}){
  return {ok:true,url,creada:created,ventasPendientes:pending,sector:C.sector(email),mensaje:pending?'Ventas debe actualizar los materiales del presupuesto. Se conservaron las cargas de Producción y Pañol.':rows.length?'Ventas, Producción y Pañol tienen sus bloques protegidos.':'Ventas todavía no cargó insumos en el presupuesto. Producción y Pañol pueden completar sus bloques.'};
 }
 async function handle(req,res){const origin=req.get('origin');if(ORIGINS.has(origin)){res.set('Access-Control-Allow-Origin',origin);res.set('Vary','Origin');}res.set('Access-Control-Allow-Headers','Authorization, Content-Type');res.set('Access-Control-Allow-Methods','POST, OPTIONS');res.set('Cache-Control','no-store');if(req.method==='OPTIONS')return res.status(204).send('');if(req.method!=='POST')return res.status(405).json({ok:false,error:'Usá POST.'});try{const auth=C.text(req.get('authorization'));if(!auth.startsWith('Bearer '))throw C.fail('Iniciá sesión en TIZ.',401);const admin=require('firebase-admin'),token=await admin.auth().verifyIdToken(auth.slice(7)),email=C.norm(token.email);if(!C.READERS.includes(email))throw C.fail('Tu cuenta no tiene acceso a materiales por sector.',403);const db=admin.firestore();if(req.body?.mode==='production-materials-list')return res.json(await list(db));if(req.body?.mode==='production-materials-ensure')return res.json(await ensure(db,req.body,email));throw C.fail('Operación inválida.',400);}catch(err){return res.status(err.status||502).json({ok:false,error:err.message||'No se pudo preparar la solapa de materiales.'});}}
-module.exports={handle,ensure,list,sheetId,ensureEditors,access};
+module.exports={handle,ensure,list,sheetId,ensureEditors,access,updateExistingCostAccess};
